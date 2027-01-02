@@ -1,27 +1,33 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use egui::{Pos2, Rect};
+use egui::{Pos2, Vec2};
 use quire_canvas::drawing;
 use quire_canvas::ojson::Json;
 
 use super::paint::View;
 use super::tool::Tool;
-use super::{Drag, DrawingEditor, PAN_DELTA};
+use super::view::Handles;
+use super::{Drag, DrawingEditor};
+
+const HANDLE_REACH: f32 = 8.0;
+const ANGLE_STEP: f64 = std::f64::consts::PI / 12.0;
+const LEAST_PEN_MOVE: f64 = 1.5;
+const SMALLEST_DRAWN: f64 = 3.0;
 
 impl DrawingEditor {
     pub(super) fn start_select_drag(&mut self, view: View, sp: Pos2, p: (f64, f64), shift: bool, alt: bool) {
-        if let Some((hs, rot)) = self.handles(view) {
+        if let Some(Handles { resize, rotation }) = self.handles(view) {
             let id = self.sel[0].clone();
             let e = self.d.as_ref().and_then(|d| d.get(&id)).cloned();
             if let Some(e) = e {
-                if rot.distance(sp) < 8.0 {
+                if rotation.distance(sp) < HANDLE_REACH {
                     let c = drawing::center(&e);
                     self.checkpoint();
                     self.drag = Some(Drag::Rotate { ids: vec![id], center: c, last: (p.1 - c.1).atan2(p.0 - c.0) });
                     return;
                 }
-                if let Some(h) = hs.iter().position(|h| h.distance(sp) < 8.0) {
+                if let Some(h) = resize.iter().position(|h| h.distance(sp) < HANDLE_REACH) {
                     let b = drawing::bbox(&e);
                     self.checkpoint();
                     self.drag =
@@ -31,7 +37,7 @@ impl DrawingEditor {
             }
         }
         if let Some((id, ends)) = self.end_points(view)
-            && let Some(i) = ends.iter().position(|e| e.distance(sp) < 8.0)
+            && let Some(i) = ends.iter().position(|e| e.distance(sp) < HANDLE_REACH)
         {
             self.checkpoint();
             self.drag = Some(Drag::Point { id, index: i });
@@ -70,11 +76,10 @@ impl DrawingEditor {
         self.drag = Some(Drag::Create { id, start: p });
     }
 
-    pub(super) fn continue_drag(&mut self, drag: Drag, p: (f64, f64), sp: Pos2, shift: bool, rect: Rect) {
+    pub(super) fn continue_drag(&mut self, drag: Drag, p: (f64, f64), pointer_delta: Vec2, shift: bool) {
         match drag {
             Drag::Pan => {
-                let _ = (sp, rect);
-                self.offset -= PAN_DELTA.with(std::cell::Cell::get) / self.zoom;
+                self.offset -= pointer_delta / self.zoom;
             }
             Drag::Move { last, moved, dup } => {
                 let (mut dx, mut dy) = (p.0 - last.0, p.1 - last.1);
@@ -100,7 +105,7 @@ impl DrawingEditor {
             Drag::Resize { id, handle, start, angle, aspect } => {
                 let (x, y, w, h) = start;
                 let c0 = (x + w / 2.0, y + h / 2.0);
-                let q = rotate_pt(p, c0, -angle);
+                let q = rotate_around(p, c0, -angle);
                 let q = self.snapped(q);
                 let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
                 match handle {
@@ -127,7 +132,7 @@ impl DrawingEditor {
                 let (nx0, nx1) = (x0.min(x1), x0.max(x1));
                 let (ny0, ny1) = (y0.min(y1), y0.max(y1));
                 let (nw, nh) = ((nx1 - nx0).max(1.0), (ny1 - ny0).max(1.0));
-                let cl = rotate_pt((nx0 + nw / 2.0, ny0 + nh / 2.0), c0, angle);
+                let cl = rotate_around((nx0 + nw / 2.0, ny0 + nh / 2.0), c0, angle);
                 if let Some(d) = &mut self.d {
                     d.resize(&id, (cl.0 - nw / 2.0, cl.1 - nh / 2.0, nw, nh), &mut self.cx);
                 }
@@ -137,9 +142,8 @@ impl DrawingEditor {
                 let a = (p.1 - center.1).atan2(p.0 - center.0);
                 let mut delta = a - last;
                 if shift {
-                    let step = std::f64::consts::PI / 12.0;
                     let cur = self.d.as_ref().and_then(|d| d.get(&ids[0])).and_then(|e| e.num("angle")).unwrap_or(0.0);
-                    let target = ((cur + delta) / step).round() * step;
+                    let target = ((cur + delta) / ANGLE_STEP).round() * ANGLE_STEP;
                     delta = target - cur;
                     if delta.abs() < 1e-9 {
                         return;
@@ -163,7 +167,7 @@ impl DrawingEditor {
                         let mut pts = drawing::points(e);
                         let (ox, oy) = (e.num("x").unwrap_or(0.0), e.num("y").unwrap_or(0.0));
                         let rel = (p.0 - ox, p.1 - oy);
-                        if pts.last().is_none_or(|l| (l.0 - rel.0).hypot(l.1 - rel.1) * zoom >= 1.5) {
+                        if pts.last().is_none_or(|l| (l.0 - rel.0).hypot(l.1 - rel.1) * zoom >= LEAST_PEN_MOVE) {
                             pts.push(rel);
                             d.edit(&id, &mut self.cx, |o| drawing::set_points(o, &pts));
                         }
@@ -172,8 +176,7 @@ impl DrawingEditor {
                         let mut q = snapped;
                         if shift {
                             let (dx, dy) = (q.0 - start.0, q.1 - start.1);
-                            let step = std::f64::consts::PI / 12.0;
-                            let a = (dy.atan2(dx) / step).round() * step;
+                            let a = (dy.atan2(dx) / ANGLE_STEP).round() * ANGLE_STEP;
                             let len = dx.hypot(dy);
                             q = (start.0 + len * a.cos(), start.1 + len * a.sin());
                         }
@@ -261,7 +264,7 @@ impl DrawingEditor {
                 let Some(e) = d.get(&id) else { return };
                 let (_, _, w, h) = drawing::bbox(e);
                 let kind = e.str("type").unwrap_or_default().to_string();
-                if w.hypot(h) * f64::from(self.zoom) < 3.0 {
+                if w.hypot(h) * f64::from(self.zoom) < SMALLEST_DRAWN {
                     self.hist.cancel(&mut d.state);
                     self.sel.clear();
                     return;
@@ -311,7 +314,7 @@ impl DrawingEditor {
     }
 }
 
-fn rotate_pt(p: (f64, f64), c: (f64, f64), a: f64) -> (f64, f64) {
+pub(super) fn rotate_around(p: (f64, f64), c: (f64, f64), a: f64) -> (f64, f64) {
     if a == 0.0 {
         return p;
     }

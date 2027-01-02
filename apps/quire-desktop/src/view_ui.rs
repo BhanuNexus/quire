@@ -222,11 +222,11 @@ fn list(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, act: &mut O
     }
 }
 
-fn weekday(y: i32, m: u32, d: u32) -> u32 {
-    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+fn days_after_monday(y: i32, m: u32, d: u32) -> u32 {
+    const MONTH_SHIFT: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if m < 3 { y - 1 } else { y };
-    let sun0 = (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7) as u32;
-    (sun0 + 6) % 7
+    let days_after_sunday = (y + y / 4 - y / 100 + y / 400 + MONTH_SHIFT[(m - 1) as usize] + d as i32).rem_euclid(7) as u32;
+    (days_after_sunday + 6) % 7
 }
 
 fn days_in(y: i32, m: u32) -> u32 {
@@ -266,7 +266,7 @@ fn calendar(ui: &mut Ui, pal: &Palette, r: &ViewResult, key: Id, act: &mut Optio
             ui.label(RichText::new(d).size(font::CAPTION).color(pal.muted));
         }
         ui.end_row();
-        let first = weekday(y, m, 1);
+        let first = days_after_monday(y, m, 1);
         for _ in 0..first {
             ui.label("");
         }
@@ -469,8 +469,8 @@ mod tests {
 
     #[test]
     fn calendar_math() {
-        assert_eq!(weekday(2026, 11, 1), 6, "Nov 1 2026 is a Sunday");
-        assert_eq!(weekday(2024, 2, 29), 3, "Thursday");
+        assert_eq!(days_after_monday(2026, 11, 1), 6, "Nov 1 2026 is a Sunday");
+        assert_eq!(days_after_monday(2024, 2, 29), 3, "Thursday");
         assert_eq!(days_in(2024, 2), 29);
         assert_eq!(days_in(2026, 2), 28);
     }

@@ -34,15 +34,16 @@ pub(crate) struct Typesetter {
     done: Receiver<Done>,
 }
 
-const MAX_PIXELS: f32 = 4096.0;
-const MAX_CACHED: usize = 600;
-const MAX_BYTES: usize = 256 * 1024 * 1024;
-const MAX_ZOOMED: usize = 6;
-const MAX_ZOOMED_BYTES: usize = 160 * 1024 * 1024;
+const DIAGRAM_PIXELS_PER_POINT: f32 = 1.5;
+const LARGEST_SIDE: f32 = 4096.0;
+const MOST_PICTURES: usize = 600;
+const MOST_TEXTURE_BYTES: usize = 256 * 1024 * 1024;
+const MOST_ZOOMED_PICTURES: usize = 6;
+const MOST_ZOOMED_TEXTURE_BYTES: usize = 160 * 1024 * 1024;
 
 pub(crate) fn zoom_bucket(factor: f32) -> Option<f32> {
     const STEPS: [f32; 6] = [2.0, 3.0, 4.0, 6.0, 8.0, 12.0];
-    if !factor.is_finite() || factor <= 1.5 {
+    if !factor.is_finite() || factor <= DIAGRAM_PIXELS_PER_POINT {
         return None;
     }
     Some(STEPS.iter().copied().find(|s| *s >= factor).unwrap_or(STEPS[STEPS.len() - 1]))
@@ -72,7 +73,7 @@ fn rasterize(svg: &str, scale: f32) -> Result<(ColorImage, Vec2), String> {
     let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| format!("couldn't read the picture: {e}"))?;
     let size = tree.size();
     let (w, h) = (size.width().max(1.0), size.height().max(1.0));
-    let scale = scale.min(MAX_PIXELS / w).min(MAX_PIXELS / h);
+    let scale = scale.min(LARGEST_SIDE / w).min(LARGEST_SIDE / h);
     let (pw, ph) = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
     let mut pixmap = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)).ok_or("picture too large")?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
@@ -142,7 +143,7 @@ impl Typesetter {
     }
 
     fn evict_zoomed(&mut self) {
-        while self.zoomed.len() > MAX_ZOOMED || self.zoomed_bytes > MAX_ZOOMED_BYTES {
+        while self.zoomed.len() > MOST_ZOOMED_PICTURES || self.zoomed_bytes > MOST_ZOOMED_TEXTURE_BYTES {
             let oldest = self.zoomed.iter().filter(|(_, e)| !matches!(e.out, Out::Pending)).min_by_key(|(_, e)| e.used).map(|(k, _)| *k);
             let Some(k) = oldest else { break };
             if let Some(e) = self.zoomed.remove(&k) {
@@ -170,14 +171,14 @@ impl Typesetter {
     }
 
     fn evict(&mut self) {
-        if self.cache.len() <= MAX_CACHED && self.bytes <= MAX_BYTES {
+        if self.cache.len() <= MOST_PICTURES && self.bytes <= MOST_TEXTURE_BYTES {
             return;
         }
         let mut done: Vec<(u64, u64)> =
             self.cache.iter().filter(|(_, e)| !matches!(e.out, Out::Pending)).map(|(k, e)| (e.used, *k)).collect();
         done.sort_unstable();
         for (_, k) in done {
-            if self.cache.len() <= MAX_CACHED * 3 / 4 && self.bytes <= MAX_BYTES * 3 / 4 {
+            if self.cache.len() <= MOST_PICTURES * 3 / 4 && self.bytes <= MOST_TEXTURE_BYTES * 3 / 4 {
                 break;
             }
             if let Some(e) = self.cache.remove(&k) {
@@ -187,7 +188,7 @@ impl Typesetter {
     }
 
     pub(crate) fn get(&mut self, job: &Job) -> Out {
-        let scale = self.ctx.pixels_per_point().max(1.0) * if matches!(job, Job::Math { .. }) { 1.0 } else { 1.5 };
+        let scale = self.ctx.pixels_per_point().max(1.0) * if matches!(job, Job::Math { .. }) { 1.0 } else { DIAGRAM_PIXELS_PER_POINT };
         let key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             job.hash(&mut h);
@@ -234,7 +235,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut t = Typesetter::new(&ctx);
         let job = |i: usize| Job::Math { latex: format!("x_{{{i}}}"), display: false, size: 14, color: [0, 0, 0, 255] };
-        for i in 0..MAX_CACHED + 50 {
+        for i in 0..MOST_PICTURES + 50 {
             let _ = t.get(&job(i));
         }
         let start = std::time::Instant::now();
@@ -244,11 +245,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         t.poll();
-        let _ = t.get(&job(MAX_CACHED + 49));
+        let _ = t.get(&job(MOST_PICTURES + 49));
         t.evict();
-        assert!(t.cache.len() <= MAX_CACHED, "{}", t.cache.len());
+        assert!(t.cache.len() <= MOST_PICTURES, "{}", t.cache.len());
         assert_eq!(t.cache.values().map(|e| e.bytes).sum::<usize>(), t.bytes);
-        assert!(!matches!(t.get(&job(MAX_CACHED + 49)), Out::Pending), "the most recent survives");
+        assert!(!matches!(t.get(&job(MOST_PICTURES + 49)), Out::Pending), "the most recent survives");
     }
 
     #[test]
@@ -312,12 +313,12 @@ mod tests {
         assert_eq!(sharp.size, base.size);
         let (bw, sw) = (base.texture.resolution()[0] as f32, sharp.texture.resolution()[0] as f32);
         assert!(sw > bw * 2.4, "{bw} → {sw}");
-        for i in 0..MAX_ZOOMED + 4 {
+        for i in 0..MOST_ZOOMED_PICTURES + 4 {
             let j = Job::Diagram { source: format!("graph TD\n  A{i} --> B"), dark: false };
             let _ = wait(&mut t, &j, Some(2.0));
         }
         t.evict_zoomed();
-        assert!(t.zoomed.len() <= MAX_ZOOMED);
+        assert!(t.zoomed.len() <= MOST_ZOOMED_PICTURES);
         assert_eq!(t.zoomed.values().map(|e| e.bytes).sum::<usize>(), t.zoomed_bytes);
         assert!(!t.cache.is_empty(), "the ordinary pictures stay");
     }

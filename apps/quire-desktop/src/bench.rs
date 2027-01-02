@@ -24,14 +24,14 @@ pub(crate) struct Run {
     kind: Kind,
     frames: u32,
     input_at: Option<Instant>,
-    samples: Vec<f64>,
-    early: Vec<f64>,
-    early_now: bool,
+    once_indexed: Vec<f64>,
+    while_indexing: Vec<f64>,
+    vault_is_indexing: bool,
     note_opened: bool,
     started: Instant,
 }
 
-const SETTLE_MAX: std::time::Duration = std::time::Duration::from_mins(1);
+const LONGEST_INDEXING_WAIT: std::time::Duration = std::time::Duration::from_mins(1);
 
 pub(crate) fn print(suite: &str, metric: &str, value: f64) {
     println!("{{\"suite\": \"{suite}\", \"metric\": \"{metric}\", \"value\": {value:.3}}}");
@@ -55,9 +55,9 @@ impl Run {
             kind,
             frames: 0,
             input_at: None,
-            samples: Vec::with_capacity(KEYSTROKES),
-            early: Vec::new(),
-            early_now: false,
+            once_indexed: Vec::with_capacity(KEYSTROKES),
+            while_indexing: Vec::new(),
+            vault_is_indexing: false,
             note_opened: false,
             started: Instant::now(),
         })
@@ -84,7 +84,7 @@ impl Run {
                 let text = if n.is_multiple_of(9) { " " } else { "x" };
                 raw.events.push(egui::Event::Text(text.into()));
                 self.input_at = Some(Instant::now());
-                self.early_now = !indexed && self.started.elapsed() < SETTLE_MAX;
+                self.vault_is_indexing = !indexed && self.started.elapsed() < LONGEST_INDEXING_WAIT;
             }
             _ => {}
         }
@@ -94,15 +94,15 @@ impl Run {
         ctx.request_repaint();
         if let Some(t) = self.input_at.take() {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
-            if self.early_now { self.early.push(ms) } else { self.samples.push(ms) }
+            if self.vault_is_indexing { self.while_indexing.push(ms) } else { self.once_indexed.push(ms) }
         }
-        if self.samples.len() >= KEYSTROKES {
-            let mut v = std::mem::take(&mut self.samples);
+        if self.once_indexed.len() >= KEYSTROKES {
+            let mut v = std::mem::take(&mut self.once_indexed);
             v.sort_by(f64::total_cmp);
-            let mut early = std::mem::take(&mut self.early);
-            if !early.is_empty() {
-                early.sort_by(f64::total_cmp);
-                print("typing", "indexing_p50_ms", percentile(&early, 50));
+            let mut while_indexing = std::mem::take(&mut self.while_indexing);
+            if !while_indexing.is_empty() {
+                while_indexing.sort_by(f64::total_cmp);
+                print("typing", "indexing_p50_ms", percentile(&while_indexing, 50));
             }
             print("typing", "p50_ms", percentile(&v, 50));
             print("typing", "p95_ms", percentile(&v, 95));

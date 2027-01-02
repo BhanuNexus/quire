@@ -7,7 +7,7 @@ use quire_app::vault::NotePath;
 use quire_canvas::geom::Align;
 use quire_canvas::{Color, Node, NodeKind};
 
-use super::{AddPopup, CanvasSurface, Editing, Mode, ink};
+use super::{AddPopup, CanvasSurface, Editing, MenuTarget, Mode, ink};
 use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -97,10 +97,10 @@ impl CanvasSurface {
             ui.separator();
             if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("⟲")).on_hover_text("Undo (Ctrl+Z)").clicked() {
                 self.finish_editing();
-                self.restore(true);
+                self.step_back();
             }
             if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("⟳")).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
-                self.restore(false);
+                self.step_forward();
             }
             ui.separator();
             ui.toggle_value(&mut self.grid, "Grid");
@@ -178,7 +178,7 @@ impl CanvasSurface {
     }
 
     pub(super) fn context_menu(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, out: &mut PanelOut) {
-        let Some((at, node, edge)) = self.menu_at.clone() else {
+        let Some(MenuTarget { at, node, edge }) = self.menu_at.clone() else {
             ui.close();
             return;
         };

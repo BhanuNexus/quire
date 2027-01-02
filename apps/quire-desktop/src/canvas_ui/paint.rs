@@ -13,9 +13,13 @@ use quire_canvas::{Color, Edge, Node, NodeKind};
 #[cfg(feature = "typeset")]
 use super::PdfThumb;
 use super::ink::Place;
-use super::{CanvasSurface, DETAIL_ZOOM, Drag, Editing, GRID, ink, text};
+use super::{CARD_CONTENT_ZOOM, CanvasSurface, Drag, Editing, GRID, ink, text};
 use crate::design::tokens::{font, radius, stroke};
 use crate::theme::Palette;
+
+const LEAST_GAP_BETWEEN_DOTS: f32 = 12.0;
+const NOTE_REREAD_AFTER: Duration = Duration::from_secs(3);
+const NOTE_PREVIEW_LINES: usize = 12;
 
 impl CanvasSurface {
     fn node_colors(n: Option<&str>, pal: &Palette) -> (Color32, Color32) {
@@ -37,34 +41,35 @@ impl CanvasSurface {
         ((self.zoom * 100.0).round() as i64).hash(&mut h);
         pal.dark.hash(&mut h);
         pal.text.hash(&mut h);
-        let key = h.finish();
+        let drawn_from = h.finish();
         if let Some((k, g)) = self.galleys.get(&n.id)
-            && *k == key
+            && *k == drawn_from
         {
             return Arc::clone(g);
         }
         let src = n.text.as_deref().unwrap_or_default();
         let md = quire_app::markdown::render::for_preview(src, &|t| ws.attachment_path(t).map(|p| format!("file://{}", p.display())));
         let picture = Arc::new(text::render_markdown(ui, &mut self.md, &md, width, self.zoom, &n.id));
-        if ui.ctx().will_discard() || !picture.complete {
+        let is_a_table_measured_first = ui.ctx().will_discard();
+        if is_a_table_measured_first || !picture.complete {
             return picture;
         }
         if self.galleys.len() > self.canvas.nodes.len() * 2 + 64 {
             self.galleys.clear();
         }
-        self.galleys.insert(n.id.clone(), (key, Arc::clone(&picture)));
+        self.galleys.insert(n.id.clone(), (drawn_from, Arc::clone(&picture)));
         picture
     }
 
     fn note_preview(&mut self, ws: &Workspace, path: &NotePath) -> String {
         if let Some((t, s)) = self.previews.notes.get(path)
-            && t.elapsed() < Duration::from_secs(3)
+            && t.elapsed() < NOTE_REREAD_AFTER
         {
             return s.clone();
         }
         let text = ws.vault().and_then(|v| v.read(path).ok()).map_or_else(String::new, |t| {
             let body = quire_app::markdown::frontmatter::parse(&t).map_or(t.as_str(), |fm| &t[fm.range.end..]);
-            body.lines().take(12).collect::<Vec<_>>().join("\n")
+            body.lines().take(NOTE_PREVIEW_LINES).collect::<Vec<_>>().join("\n")
         });
         self.previews.notes.insert(path.clone(), (Instant::now(), text.clone()));
         text
@@ -107,8 +112,11 @@ impl CanvasSurface {
     }
 
     pub(super) fn paint_grid(&self, painter: &egui::Painter, rect: Rect, pal: &Palette) {
-        let step =
-            [1.0, 5.0, 25.0, 125.0].into_iter().map(|k| GRID * k * self.zoom).find(|s| *s >= 12.0).unwrap_or(GRID * 125.0 * self.zoom);
+        let step = [1.0, 5.0, 25.0, 125.0]
+            .into_iter()
+            .map(|k| GRID * k * self.zoom)
+            .find(|s| *s >= LEAST_GAP_BETWEEN_DOTS)
+            .unwrap_or(GRID * 125.0 * self.zoom);
         let dot = if pal.dark { pal.faint.gamma_multiply(0.35) } else { pal.faint.gamma_multiply(0.6) };
         let first = self.to_screen(rect, (0.0, 0.0));
         let x0 = rect.left() + (first.x - rect.left()).rem_euclid(step);
@@ -171,7 +179,7 @@ impl CanvasSurface {
         let (border, fill) = Self::node_colors(n.color.as_deref(), pal);
         let z = self.zoom;
         let radius = (8.0 * z).clamp(2.0, 10.0);
-        let detail = z >= DETAIL_ZOOM;
+        let detail = z >= CARD_CONTENT_ZOOM;
         match n.node_kind() {
             NodeKind::Group => {
                 let fill = n.color.as_deref().and_then(Color::parse).map_or_else(

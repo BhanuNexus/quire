@@ -357,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn huge_pictures_are_refused_or_scaled() {
+    fn a_picture_claiming_a_huge_size_is_refused_before_decoding_and_a_big_one_is_scaled() {
         let png = |w: u32, h: u32| {
             let mut out = Vec::new();
             image::RgbaImage::new(w, h).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();

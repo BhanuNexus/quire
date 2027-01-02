@@ -7,8 +7,8 @@ use quire_canvas::drawing::{Align, Drawing, Z};
 use quire_canvas::excalidraw;
 use quire_canvas::ojson::Json;
 
-use super::DrawingEditor;
 use super::tool::Tool;
+use super::{DrawingEditor, LinkDraft};
 use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -18,7 +18,7 @@ impl DrawingEditor {
         let d = self.d.as_ref();
         let first = self.sel.first().and_then(|id| d?.get(id)).cloned();
         let kinds: Vec<String> = self.sel.iter().filter_map(|id| d?.get(id)?.str("type").map(str::to_string)).collect();
-        let creating = self.tool.kind().is_some() || self.tool == Tool::Text;
+        let creating = self.tool.element_type().is_some() || self.tool == Tool::Text;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = space::TIGHT;
             if first.is_none() && !creating {
@@ -225,14 +225,14 @@ impl DrawingEditor {
                 label(ui, "Link ([[Note]] or a web address)");
                 let cur = first.as_ref().and_then(|e| e.str("link")).unwrap_or_default().to_string();
                 let id = self.sel[0].clone();
-                if self.link_buf.as_ref().is_none_or(|(i, base, _)| *i != id || *base != cur) {
-                    self.link_buf = Some((id, cur.clone(), cur.clone()));
+                if self.link_draft.as_ref().is_none_or(|l| l.element != id || l.saved != cur) {
+                    self.link_draft = Some(LinkDraft { element: id, saved: cur.clone(), typed: cur.clone() });
                 }
-                let Some((_, _, buf)) = self.link_buf.as_mut() else { return };
+                let Some(LinkDraft { typed: buf, .. }) = self.link_draft.as_mut() else { return };
                 let r = ui.add(egui::TextEdit::singleline(buf).hint_text("[[Note]]").desired_width(f32::INFINITY));
                 if r.lost_focus() {
                     let v = buf.trim().to_string();
-                    self.link_buf = None;
+                    self.link_draft = None;
                     if v != cur {
                         self.on_sel(|d, s, cx| d.set_field(s, "link", &if v.is_empty() { Json::Null } else { Json::str(&v) }, cx));
                     }

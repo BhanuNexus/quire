@@ -9,17 +9,21 @@ use quire_canvas::geom::{self, Side};
 use quire_canvas::{Edge, Node, NodeKind};
 
 use super::ink::{InkTool, Place};
-use super::{CanvasSurface, Drag, Editing, GRID, Mode, ink};
+use super::{CanvasSurface, Drag, Editing, GRID, MenuTarget, Mode, ink};
 use crate::design::tokens::{font, radius, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
+
+const SIDE_HANDLE_REACH: f32 = 8.0;
+const RESIZE_HANDLE_REACH: f32 = 9.0;
+const EDGE_REACH: f32 = 8.0;
 
 impl CanvasSurface {
     fn side_handle_at(&self, rect: Rect, n: &Node, p: Pos2) -> Option<Side> {
         let r = n.rect();
         Side::ALL.into_iter().find(|s| {
             let a = s.anchor(r);
-            self.to_screen(rect, a).distance(p) <= 8.0
+            self.to_screen(rect, a).distance(p) <= SIDE_HANDLE_REACH
         })
     }
 
@@ -42,9 +46,9 @@ impl CanvasSurface {
                     let cmd = modifiers.command;
                     match key {
                         Key::Delete | Key::Backspace => self.delete_selection(),
-                        Key::Z if cmd && !modifiers.shift => self.restore(true),
-                        Key::Z if cmd && modifiers.shift => self.restore(false),
-                        Key::Y if cmd => self.restore(false),
+                        Key::Z if cmd && !modifiers.shift => self.step_back(),
+                        Key::Z if cmd && modifiers.shift => self.step_forward(),
+                        Key::Y if cmd => self.step_forward(),
                         Key::A if cmd => self.sel = self.canvas.nodes.iter().map(|n| n.id.clone()).collect(),
                         Key::G if cmd => self.group_selection(),
                         Key::D if cmd => {
@@ -129,59 +133,11 @@ impl CanvasSurface {
             }
         }
 
-        let view = {
-            let a = self.to_canvas(rect, rect.min);
-            let b = self.to_canvas(rect, rect.max);
-            geom::Rect::from_corners(a, b).expand(40.0)
-        };
-        let visible: Vec<usize> = (0..self.canvas.nodes.len()).filter(|i| view.intersects(self.canvas.nodes[*i].rect())).collect();
-
-        let (groups, cards): (Vec<usize>, Vec<usize>) = visible.iter().partition(|i| self.canvas.nodes[**i].kind == "group");
-        for i in groups {
-            self.paint_node(ui, &painter, ws, rect, i, pal);
-        }
-        for e in &self.canvas.edges {
-            let (Some(a), Some(b)) = (self.canvas.node(&e.from_node), self.canvas.node(&e.to_node)) else { continue };
-            if view.intersects(a.rect().union(b.rect())) {
-                self.paint_edge(&painter, rect, e, pal);
-            }
-        }
-        for i in cards {
-            self.paint_node(ui, &painter, ws, rect, i, pal);
-        }
+        self.paint_visible(ui, &painter, ws, rect, pal);
 
         let canvas_p = pointer.map(|p| self.to_canvas(rect, p));
-        let hovered_node = canvas_p.and_then(|p| geom::node_at(&self.canvas, p, false));
-        if self.mode == Mode::Select
-            && self.drag.is_none()
-            && let Some(p) = pointer
-            && let Some(url) = self.link_at(rect, p)
-        {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            let shown = quire_app::markdown::render::parse_note_url(&url).map_or_else(
-                || url.clone(),
-                |(t, h)| match h {
-                    Some(h) => format!("{t} › {h}"),
-                    None => t,
-                },
-            );
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), Id::unique("quire-card-link"), egui::PopupAnchor::Pointer)
-                .show(|ui| ui.label(format!("Open {shown}")));
-        }
-
-        if self.mode == Mode::Select
-            && self.drag.is_none()
-            && self.editing.is_none()
-            && let Some(i) = hovered_node.or_else(|| self.sel.first().and_then(|id| self.canvas.node_index(id)))
-            && self.canvas.nodes[i].kind != "group"
-        {
-            let r = self.canvas.nodes[i].rect();
-            for s in Side::ALL {
-                let p = self.to_screen(rect, s.anchor(r));
-                painter.circle_filled(p, 5.0, pal.bg);
-                painter.circle_stroke(p, 5.0, Stroke::new(stroke::REGULAR, pal.accent));
-            }
-        }
+        self.show_link_under_pointer(ui, rect, pointer);
+        self.paint_side_handles(&painter, rect, canvas_p, pal);
 
         let mods = ui.input(|i| i.modifiers);
         if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
@@ -206,37 +162,16 @@ impl CanvasSurface {
         if resp.dragged()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            self.continue_drag(ui, ws, rect, p, resp.drag_delta());
+            self.continue_drag(ui, rect, p, resp.drag_delta());
         }
         if resp.drag_stopped() {
-            self.end_drag(ws, rect);
+            self.end_drag();
         }
         if resp.double_clicked()
             && let Some(cp) = canvas_p
             && self.mode == Mode::Select
         {
-            let hit = geom::node_at(&self.canvas, cp, false).filter(|i| {
-                let n = &self.canvas.nodes[*i];
-                n.kind != "group" || !n.rect().contains(cp)
-            });
-            match hit {
-                Some(i) => {
-                    let id = self.canvas.nodes[i].id.clone();
-                    match self.canvas.nodes[i].node_kind() {
-                        NodeKind::Text | NodeKind::Group => self.start_editing(&id),
-                        _ => out.jumped |= self.open_card(ws, ui.ctx(), &id),
-                    }
-                }
-                None => match geom::edge_at(&self.canvas, cp, 8.0 / self.zoom) {
-                    Some(e) => {
-                        let id = self.canvas.edges[e].id.clone();
-                        let buf = self.canvas.edges[e].label.clone().unwrap_or_default();
-                        self.sel_edge = Some(id.clone());
-                        self.editing = Some(Editing::EdgeLabel { id, buf });
-                    }
-                    None => self.add_text_card(cp),
-                },
-            }
+            out.jumped |= self.double_click(ws, ui.ctx(), cp);
         } else if resp.clicked()
             && self.mode == Mode::Select
             && !mods.shift
@@ -249,42 +184,12 @@ impl CanvasSurface {
             && let Some(cp) = canvas_p
             && self.mode == Mode::Select
         {
-            self.finish_editing();
-            if let Some(i) = geom::node_at(&self.canvas, cp, false) {
-                let id = self.canvas.nodes[i].id.clone();
-                self.sel_edge = None;
-                if mods.shift || mods.command {
-                    if let Some(k) = self.sel.iter().position(|s| *s == id) {
-                        self.sel.remove(k);
-                    } else {
-                        self.sel.push(id);
-                    }
-                } else {
-                    self.sel = vec![id];
-                }
-            } else {
-                self.sel.clear();
-                self.sel_edge = geom::edge_at(&self.canvas, cp, 8.0 / self.zoom).map(|e| self.canvas.edges[e].id.clone());
-            }
+            self.click(cp, mods.shift || mods.command);
         }
         if resp.secondary_clicked()
             && let Some(cp) = canvas_p
         {
-            let node = geom::node_at(&self.canvas, cp, true).map(|i| self.canvas.nodes[i].id.clone());
-            let edge = if node.is_none() {
-                geom::edge_at(&self.canvas, cp, 8.0 / self.zoom).map(|e| self.canvas.edges[e].id.clone())
-            } else {
-                None
-            };
-            if let Some(n) = &node
-                && !self.sel.contains(n)
-            {
-                self.sel = vec![n.clone()];
-            }
-            if edge.is_some() {
-                self.sel_edge.clone_from(&edge);
-            }
-            self.menu_at = Some((cp, node, edge));
+            self.aim_context_menu(cp);
         }
         let mut menu_open = false;
         resp.context_menu(|ui| {
@@ -295,6 +200,88 @@ impl CanvasSurface {
             self.menu_at = None;
         }
 
+        self.paint_drag(&painter, rect, pointer, pal);
+        if self.canvas.nodes.is_empty() && self.editing.is_none() {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Double-click to add a card · drag from a card's side to connect · P to draw",
+                FontId::proportional(font::LEAD),
+                pal.muted,
+            );
+        }
+        if let Some(p) = pointer {
+            ui.ctx().set_cursor_icon(self.cursor_at(rect, p, space));
+        }
+
+        self.editor(ui, rect, pal);
+        let focused = ui.memory(|m| m.has_focus(focus_id)) || (pointer.is_some() && ui.memory(|m| m.focused().is_none()));
+        if focused && self.editing.is_none() && self.add.is_none() {
+            self.handle_keys(ui, rect, pointer);
+        }
+        out
+    }
+
+    fn paint_visible(&mut self, ui: &egui::Ui, painter: &egui::Painter, ws: &Workspace, rect: Rect, pal: &Palette) {
+        let view = {
+            let a = self.to_canvas(rect, rect.min);
+            let b = self.to_canvas(rect, rect.max);
+            geom::Rect::from_corners(a, b).expand(40.0)
+        };
+        let visible: Vec<usize> = (0..self.canvas.nodes.len()).filter(|i| view.intersects(self.canvas.nodes[*i].rect())).collect();
+
+        let (groups, cards): (Vec<usize>, Vec<usize>) = visible.iter().partition(|i| self.canvas.nodes[**i].kind == "group");
+        for i in groups {
+            self.paint_node(ui, painter, ws, rect, i, pal);
+        }
+        for e in &self.canvas.edges {
+            let (Some(a), Some(b)) = (self.canvas.node(&e.from_node), self.canvas.node(&e.to_node)) else { continue };
+            if view.intersects(a.rect().union(b.rect())) {
+                self.paint_edge(painter, rect, e, pal);
+            }
+        }
+        for i in cards {
+            self.paint_node(ui, painter, ws, rect, i, pal);
+        }
+    }
+
+    fn show_link_under_pointer(&self, ui: &egui::Ui, rect: Rect, pointer: Option<Pos2>) {
+        if self.mode == Mode::Select
+            && self.drag.is_none()
+            && let Some(p) = pointer
+            && let Some(url) = self.link_at(rect, p)
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            let shown = quire_app::markdown::render::parse_note_url(&url).map_or_else(
+                || url.clone(),
+                |(t, h)| match h {
+                    Some(h) => format!("{t} › {h}"),
+                    None => t,
+                },
+            );
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), Id::unique("quire-card-link"), egui::PopupAnchor::Pointer)
+                .show(|ui| ui.label(format!("Open {shown}")));
+        }
+    }
+
+    fn paint_side_handles(&self, painter: &egui::Painter, rect: Rect, canvas_p: Option<(f32, f32)>, pal: &Palette) {
+        let hovered_node = canvas_p.and_then(|p| geom::node_at(&self.canvas, p, false));
+        if self.mode == Mode::Select
+            && self.drag.is_none()
+            && self.editing.is_none()
+            && let Some(i) = hovered_node.or_else(|| self.sel.first().and_then(|id| self.canvas.node_index(id)))
+            && self.canvas.nodes[i].kind != "group"
+        {
+            let r = self.canvas.nodes[i].rect();
+            for s in Side::ALL {
+                let p = self.to_screen(rect, s.anchor(r));
+                painter.circle_filled(p, 5.0, pal.bg);
+                painter.circle_stroke(p, 5.0, Stroke::new(stroke::REGULAR, pal.accent));
+            }
+        }
+    }
+
+    fn paint_drag(&self, painter: &egui::Painter, rect: Rect, pointer: Option<Pos2>, pal: &Palette) {
         match &self.drag {
             Some(Drag::Marquee { start, .. }) => {
                 if let Some(p) = pointer {
@@ -315,54 +302,103 @@ impl CanvasSurface {
                     painter.add(egui::Shape::line(pts, Stroke::new(stroke::STRONG, pal.accent)));
                 }
             }
-            Some(Drag::Ink { node, gesture, .. }) if self.canvas.node(node).is_some_and(|n| n.width <= 1) => {
+            Some(Drag::Ink { node, gesture, .. }) if self.canvas.node(node).is_some_and(Self::is_new_sketch) => {
                 let n = self.canvas.node(node).cloned();
                 if let Some(n) = n {
-                    gesture.paint(&painter, Place { origin: self.to_screen(rect, (n.x as f32, n.y as f32)), scale: self.zoom }, pal);
+                    gesture.paint(painter, Place { origin: self.to_screen(rect, (n.x as f32, n.y as f32)), scale: self.zoom }, pal);
                 }
             }
             _ => {}
         }
-        if self.canvas.nodes.is_empty() && self.editing.is_none() {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Double-click to add a card · drag from a card's side to connect · P to draw",
-                FontId::proportional(font::LEAD),
-                pal.muted,
-            );
-        }
-        if pointer.is_some() {
-            let icon = match (&self.drag, self.mode) {
-                (Some(Drag::Pan), _) => CursorIcon::Grabbing,
-                (_, Mode::Hand) => CursorIcon::Grab,
-                _ if space => CursorIcon::Grab,
-                (_, Mode::Ink(_)) => CursorIcon::Crosshair,
-                (Some(Drag::Move { .. }), _) => CursorIcon::Move,
-                _ => {
-                    let over_resize = self.sel.len() == 1
-                        && self
-                            .canvas
-                            .node(&self.sel[0])
-                            .is_some_and(|n| pointer.is_some_and(|p| self.screen_rect(rect, n.rect()).right_bottom().distance(p) < 9.0));
-                    if over_resize { CursorIcon::ResizeNwSe } else { CursorIcon::Default }
-                }
-            };
-            ui.ctx().set_cursor_icon(icon);
-        }
+    }
 
-        self.editor(ui, rect, pal);
-        let focused = ui.memory(|m| m.has_focus(focus_id)) || (pointer.is_some() && ui.memory(|m| m.focused().is_none()));
-        if focused && self.editing.is_none() && self.add.is_none() {
-            self.handle_keys(ui, rect, pointer);
+    fn is_over_resize_handle(&self, rect: Rect, p: Pos2) -> bool {
+        self.sel.len() == 1
+            && self
+                .canvas
+                .node(&self.sel[0])
+                .is_some_and(|n| self.screen_rect(rect, n.rect()).right_bottom().distance(p) < RESIZE_HANDLE_REACH)
+    }
+
+    fn cursor_at(&self, rect: Rect, pointer: Pos2, space: bool) -> CursorIcon {
+        match (&self.drag, self.mode) {
+            (Some(Drag::Pan), _) => CursorIcon::Grabbing,
+            (_, Mode::Hand) => CursorIcon::Grab,
+            _ if space => CursorIcon::Grab,
+            (_, Mode::Ink(_)) => CursorIcon::Crosshair,
+            (Some(Drag::Move { .. }), _) => CursorIcon::Move,
+            _ if self.is_over_resize_handle(rect, pointer) => CursorIcon::ResizeNwSe,
+            _ => CursorIcon::Default,
         }
-        out
+    }
+
+    fn double_click(&mut self, ws: &mut Workspace, ctx: &egui::Context, cp: (f32, f32)) -> bool {
+        let hit = geom::node_at(&self.canvas, cp, false).filter(|i| {
+            let n = &self.canvas.nodes[*i];
+            n.kind != "group" || !n.rect().contains(cp)
+        });
+        match hit {
+            Some(i) => {
+                let id = self.canvas.nodes[i].id.clone();
+                match self.canvas.nodes[i].node_kind() {
+                    NodeKind::Text | NodeKind::Group => self.start_editing(&id),
+                    _ => return self.open_card(ws, ctx, &id),
+                }
+            }
+            None => match geom::edge_at(&self.canvas, cp, EDGE_REACH / self.zoom) {
+                Some(e) => {
+                    let id = self.canvas.edges[e].id.clone();
+                    let buf = self.canvas.edges[e].label.clone().unwrap_or_default();
+                    self.sel_edge = Some(id.clone());
+                    self.editing = Some(Editing::EdgeLabel { id, buf });
+                }
+                None => self.add_text_card(cp),
+            },
+        }
+        false
+    }
+
+    fn click(&mut self, cp: (f32, f32), add_to_selection: bool) {
+        self.finish_editing();
+        if let Some(i) = geom::node_at(&self.canvas, cp, false) {
+            let id = self.canvas.nodes[i].id.clone();
+            self.sel_edge = None;
+            if add_to_selection {
+                if let Some(k) = self.sel.iter().position(|s| *s == id) {
+                    self.sel.remove(k);
+                } else {
+                    self.sel.push(id);
+                }
+            } else {
+                self.sel = vec![id];
+            }
+        } else {
+            self.sel.clear();
+            self.sel_edge = geom::edge_at(&self.canvas, cp, EDGE_REACH / self.zoom).map(|e| self.canvas.edges[e].id.clone());
+        }
+    }
+
+    fn aim_context_menu(&mut self, cp: (f32, f32)) {
+        let node = geom::node_at(&self.canvas, cp, true).map(|i| self.canvas.nodes[i].id.clone());
+        let edge = if node.is_none() {
+            geom::edge_at(&self.canvas, cp, EDGE_REACH / self.zoom).map(|e| self.canvas.edges[e].id.clone())
+        } else {
+            None
+        };
+        if let Some(n) = &node
+            && !self.sel.contains(n)
+        {
+            self.sel = vec![n.clone()];
+        }
+        if edge.is_some() {
+            self.sel_edge.clone_from(&edge);
+        }
+        self.menu_at = Some(MenuTarget { at: cp, node, edge });
     }
 
     fn begin_select_drag(&mut self, rect: Rect, p: Pos2, cp: (f32, f32), shift: bool) -> Drag {
-        if self.sel.len() == 1
+        if self.is_over_resize_handle(rect, p)
             && let Some(n) = self.canvas.node(&self.sel[0])
-            && self.screen_rect(rect, n.rect()).right_bottom().distance(p) < 9.0
         {
             let aspect = Self::is_sketch(n).then(|| n.height as f32 / n.width.max(1) as f32);
             let d = Drag::Resize { id: n.id.clone(), start: n.rect(), aspect };
@@ -389,18 +425,18 @@ impl CanvasSurface {
                 }
             }
             self.sel_edge = None;
-            let mut ids: Vec<String> = self.sel.clone();
+            let mut moving: Vec<String> = self.sel.clone();
             for g in self.selected_indices() {
                 if self.canvas.nodes[g].kind == "group" {
                     for m in geom::group_members(&self.canvas, g) {
                         let mid = self.canvas.nodes[m].id.clone();
-                        if !ids.contains(&mid) {
-                            ids.push(mid);
+                        if !moving.contains(&mid) {
+                            moving.push(mid);
                         }
                     }
                 }
             }
-            let origins = ids.iter().filter_map(|id| self.canvas.node(id).map(|n| (id.clone(), n.x, n.y))).collect();
+            let origins = moving.iter().filter_map(|id| self.canvas.node(id).map(|n| (id.clone(), n.x, n.y))).collect();
             Drag::Move { start: cp, origins, moved: false }
         } else {
             if !shift {
@@ -411,7 +447,7 @@ impl CanvasSurface {
         }
     }
 
-    fn continue_drag(&mut self, ui: &egui::Ui, ws: &Workspace, rect: Rect, p: Pos2, delta: Vec2) {
+    fn continue_drag(&mut self, ui: &egui::Ui, rect: Rect, p: Pos2, delta: Vec2) {
         let cp = self.to_canvas(rect, p);
         let snap = self.snap;
         match self.drag.take() {
@@ -424,15 +460,15 @@ impl CanvasSurface {
                     self.checkpoint(&[]);
                 }
                 let (dx, dy) = (cp.0 - start.0, cp.1 - start.1);
-                let (sdx, sdy) = origins.first().map_or((dx, dy), |(_, x, y)| {
+                let (snapped_dx, snapped_dy) = origins.first().map_or((dx, dy), |(_, x, y)| {
                     let nx = if snap { geom::snap(*x as f32 + dx, GRID) } else { *x as f32 + dx };
                     let ny = if snap { geom::snap(*y as f32 + dy, GRID) } else { *y as f32 + dy };
                     (nx - *x as f32, ny - *y as f32)
                 });
                 for (id, x, y) in &origins {
                     if let Some(n) = self.canvas.node_mut(id) {
-                        n.x = x + sdx.round() as i64;
-                        n.y = y + sdy.round() as i64;
+                        n.x = x + snapped_dx.round() as i64;
+                        n.y = y + snapped_dy.round() as i64;
                     }
                 }
                 self.touch();
@@ -474,7 +510,7 @@ impl CanvasSurface {
                 if let Some(n) = self.canvas.node(&node).cloned()
                     && let Some(e) = self.sketches.get_mut(&sketch)
                 {
-                    let scale = if n.width <= 1 { 1.0 } else { Self::sketch_scale(&n, &e.sketch) };
+                    let scale = Self::drawing_scale(&n, &e.sketch);
                     let sp = ((cp.0 - n.x as f32) / scale, (cp.1 - n.y as f32) / scale);
                     gesture.push(sp, ink::pressure(ui));
                     if gesture.tool == InkTool::Eraser && ink::erase(&mut e.sketch, sp, gesture.size / 2.0) {
@@ -483,14 +519,13 @@ impl CanvasSurface {
                         self.last_edit = Instant::now();
                     }
                 }
-                let _ = ws;
                 self.drag = Some(Drag::Ink { node, sketch, gesture });
             }
             None => {}
         }
     }
 
-    pub(super) fn end_drag(&mut self, ws: &mut Workspace, rect: Rect) {
+    pub(super) fn end_drag(&mut self) {
         match self.drag.take() {
             Some(Drag::Connect { from, side, to }) => {
                 if let Some(i) = geom::node_at(&self.canvas, to, false).filter(|i| self.canvas.nodes[*i].id != from) {
@@ -529,7 +564,7 @@ impl CanvasSurface {
                 let scale = self
                     .canvas
                     .node(&node)
-                    .and_then(|n| self.sketches.get(&sketch).map(|e| if n.width <= 1 { 1.0 } else { Self::sketch_scale(n, &e.sketch) }))
+                    .and_then(|n| self.sketches.get(&sketch).map(|e| Self::drawing_scale(n, &e.sketch)))
                     .unwrap_or(1.0);
                 if let Some(item) = gesture.finish(0.5 / (self.zoom * scale)) {
                     if let Some(e) = self.sketches.get_mut(&sketch) {
@@ -551,6 +586,5 @@ impl CanvasSurface {
             }
             Some(Drag::Pan | Drag::Marquee { .. } | Drag::Move { .. } | Drag::Resize { .. }) | None => {}
         }
-        let _ = (ws, rect);
     }
 }

@@ -17,7 +17,7 @@ impl DrawingEditor {
         let size = e.num("fontSize").unwrap_or(20.0);
         let fam = e.num("fontFamily").unwrap_or(5.0) as i64;
         let lh = e.num("lineHeight").unwrap_or(1.25);
-        let m = self.ctx.as_ref().map_or_else(|| approx_measure(raw, size, lh), |c| measure(c, raw, size, fam, lh));
+        let m = self.ctx.as_ref().map_or_else(|| measure_without_fonts(raw, size, lh), |c| measure(c, raw, size, fam, lh));
         d.set_text(id, raw, m, &mut self.cx);
     }
 
@@ -35,7 +35,7 @@ impl DrawingEditor {
         let kind = e.str("type").unwrap_or_default().to_string();
         if kind == "text" {
             let buf = e.str("rawText").or_else(|| e.str("originalText")).or_else(|| e.str("text")).unwrap_or_default().to_string();
-            self.typing = Some(Typing { id: id.to_string(), buf, fresh: false, focused: false });
+            self.typing = Some(Typing { id: id.to_string(), buf, is_new_element: false, focused: false });
             return;
         }
         if !matches!(kind.as_str(), "rectangle" | "ellipse" | "diamond" | "arrow") {
@@ -60,13 +60,13 @@ impl DrawingEditor {
             list.push(link);
             o.set("boundElements", Json::Arr(list));
         });
-        self.typing = Some(Typing { id: tid, buf: String::new(), fresh: true, focused: false });
+        self.typing = Some(Typing { id: tid, buf: String::new(), is_new_element: true, focused: false });
     }
 
     pub(super) fn finish_typing(&mut self) {
         let Some(t) = self.typing.take() else { return };
         if t.buf.trim().is_empty() {
-            if t.fresh {
+            if t.is_new_element {
                 if let Some(d) = &mut self.d {
                     self.hist.cancel(&mut d.state);
                 }
@@ -85,10 +85,10 @@ impl DrawingEditor {
             .as_ref()
             .and_then(|d| d.get(&t.id))
             .is_some_and(|e| e.str("rawText").or_else(|| e.str("originalText")) == Some(t.buf.as_str()));
-        if same && !t.fresh {
+        if same && !t.is_new_element {
             return;
         }
-        if !t.fresh {
+        if !t.is_new_element {
             self.checkpoint();
         }
         self.commit_text_size(&t.id, &t.buf);
@@ -139,7 +139,7 @@ impl DrawingEditor {
         let e = d.new_element("text", p.0, p.1 - size * 0.6, &self.style, &mut self.cx);
         let id = d.add(e, &mut self.cx);
         self.sel = vec![id.clone()];
-        self.typing = Some(Typing { id, buf: String::new(), fresh: true, focused: false });
+        self.typing = Some(Typing { id, buf: String::new(), is_new_element: true, focused: false });
     }
 }
 
@@ -154,8 +154,10 @@ fn measure(ctx: &egui::Context, raw: &str, size: f64, family: i64, line_height: 
     (w.ceil(), (n * size * line_height).ceil())
 }
 
-fn approx_measure(raw: &str, size: f64, line_height: f64) -> (f64, f64) {
+const AVERAGE_CHARACTER_WIDTH: f64 = 0.6;
+
+fn measure_without_fonts(raw: &str, size: f64, line_height: f64) -> (f64, f64) {
     let shown = drawing::display_text(raw);
-    let w = shown.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * size * 0.6;
+    let w = shown.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * size * AVERAGE_CHARACTER_WIDTH;
     (w.ceil(), (shown.lines().count().max(1) as f64 * size * line_height).ceil())
 }

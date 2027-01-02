@@ -21,7 +21,11 @@ enum Act {
     Delete,
 }
 
-type Names = (u64, bool, Vec<(String, usize)>);
+struct Names {
+    index_version: u64,
+    of_properties: bool,
+    with_counts: Vec<(String, usize)>,
+}
 
 #[derive(Default)]
 pub(crate) struct RefactorUi {
@@ -123,7 +127,7 @@ impl RefactorUi {
             changed |= ui.selectable_value(&mut self.act, Act::Delete, "Delete").changed();
         });
         if changed {
-            if self.names.as_ref().is_some_and(|n| n.1 != self.props) {
+            if self.names.as_ref().is_some_and(|n| n.of_properties != self.props) {
                 self.picked.clear();
             }
             if !self.props && self.act == Act::Value {
@@ -136,9 +140,9 @@ impl RefactorUi {
         }
         ui.add_space(space::TIGHT);
         let version = ws.index().version();
-        if self.names.as_ref().is_none_or(|(v, p, _)| *v != version || *p != self.props) {
-            let list = if self.props { ws.all_property_keys() } else { ws.all_tags() };
-            self.names = Some((version, self.props, list));
+        if self.names.as_ref().is_none_or(|n| n.index_version != version || n.of_properties != self.props) {
+            let with_counts = if self.props { ws.all_property_keys() } else { ws.all_tags() };
+            self.names = Some(Names { index_version: version, of_properties: self.props, with_counts });
         }
         let what = if self.props { "property" } else { "tag" };
         let multi = self.act == Act::Merge;
@@ -160,7 +164,7 @@ impl RefactorUi {
             .min_scrolled_height(names_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let names = self.names.as_ref().map_or_default(|n| n.2.as_slice());
+                let names = self.names.as_ref().map_or_default(|n| n.with_counts.as_slice());
                 ui.horizontal_wrapped(|ui| {
                     let mut shown = 0;
                     for (name, n) in names.iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).take(400) {

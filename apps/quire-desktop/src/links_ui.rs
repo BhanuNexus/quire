@@ -83,14 +83,35 @@ pub(crate) fn insights_groups(ui: &mut egui::Ui, rel: &NoteRelations, pal: &Pale
     open
 }
 
-type RowsKey = ((u64, u64), u64, Option<NotePath>);
-type ItemsKey = (u8, String, u64);
-type Items = Rc<Vec<(String, String)>>;
+#[derive(PartialEq, Eq)]
+struct RowsKey {
+    notes_version: (u64, u64),
+    generation: u64,
+    only_around: Option<NotePath>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddLinkStep {
+    ChooseType,
+    ChooseNote,
+}
+
+#[derive(PartialEq, Eq)]
+struct ItemsKey {
+    step: AddLinkStep,
+    query: String,
+    index_version: u64,
+}
+
+struct Item {
+    value: String,
+    title: String,
+}
 
 #[derive(Default)]
 pub(crate) struct HierarchyUi {
     open: HashSet<NotePath>,
-    generation: u64,
+    open_generation: u64,
     rows: Option<(RowsKey, Rc<Vec<TreeRow>>)>,
     this_note: bool,
 }
@@ -102,7 +123,7 @@ pub(crate) fn hierarchy_available(ws: &Workspace) -> bool {
 impl HierarchyUi {
     fn rows(&mut self, ws: &Workspace) -> Rc<Vec<TreeRow>> {
         let focus = if self.this_note { ws.active_doc().and_then(|d| d.path.clone()) } else { None };
-        let key = (ws.notes_version(), self.generation, focus.clone());
+        let key = RowsKey { notes_version: ws.notes_version(), generation: self.open_generation, only_around: focus.clone() };
         if let Some((k, r)) = &self.rows
             && *k == key
         {
@@ -144,13 +165,13 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
         ui.add_enabled_ui(has_note, |ui| {
             if ui.selectable_label(st.this_note, "This note").on_hover_text("The hierarchy the open note is in").clicked() {
                 st.this_note = true;
-                st.generation += 1;
+                st.open_generation += 1;
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Collapse").on_hover_text("Collapse every branch").clicked() {
                 st.open.clear();
-                st.generation += 1;
+                st.open_generation += 1;
             }
         });
     });
@@ -218,7 +239,7 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
         if !st.open.remove(&p) {
             st.open.insert(p);
         }
-        st.generation += 1;
+        st.open_generation += 1;
     }
     if let Some(p) = open
         && ws.open_note(&p).is_some()
@@ -232,11 +253,11 @@ pub(crate) struct AddLinkDialog {
     field: String,
     query: String,
     pick: usize,
-    step: u8,
+    step: AddLinkStep,
     focused: bool,
     names: Vec<String>,
     style: Option<FieldStyle>,
-    items: Option<(ItemsKey, Items)>,
+    items: Option<(ItemsKey, Rc<Vec<Item>>)>,
 }
 
 impl AddLinkDialog {
@@ -246,7 +267,7 @@ impl AddLinkDialog {
             field: String::new(),
             query: String::new(),
             pick: 0,
-            step: 0,
+            step: AddLinkStep::ChooseType,
             focused: false,
             names,
             style: links_state::style_of(ws),
@@ -255,11 +276,12 @@ impl AddLinkDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn sample(step: u8) -> Self {
+    pub(crate) fn sample(nth: u8) -> Self {
+        let step = if nth == 0 { AddLinkStep::ChooseType } else { AddLinkStep::ChooseNote };
         let names = ["up", "down", "same", "next", "prev", "supports", "contradicts", "source"].map(String::from).to_vec();
         Self {
-            field: if step == 1 { "supports".into() } else { String::new() },
-            query: if step == 1 { "rope".into() } else { String::new() },
+            field: if step == AddLinkStep::ChooseNote { "supports".into() } else { String::new() },
+            query: if step == AddLinkStep::ChooseNote { "rope".into() } else { String::new() },
             pick: 0,
             step,
             focused: true,
@@ -292,8 +314,8 @@ impl OverlayView for AddLinkDialog {
             };
             ui.label(RichText::new(how).size(font::SMALL).color(pal.muted));
             ui.add_space(space::SNUG);
-            let hint = if self.step == 0 { "Type: up, down, supports… or a new one" } else { "Note to link to" };
-            if self.step == 1 {
+            let hint = if self.step == AddLinkStep::ChooseType { "Type: up, down, supports… or a new one" } else { "Note to link to" };
+            if self.step == AddLinkStep::ChooseNote {
                 ui.label(RichText::new(format!("Type: {}", self.field)).color(pal.text));
             }
             let r = ui.add(TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(w));
@@ -305,12 +327,12 @@ impl OverlayView for AddLinkDialog {
                 self.pick = 0;
             }
             let (down, up, enter) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Enter)));
-            let key = (self.step, self.query.clone(), ws.index().version());
-            let items: Rc<Vec<(String, String)>> = match &self.items {
+            let key = ItemsKey { step: self.step, query: self.query.clone(), index_version: ws.index().version() };
+            let items: Rc<Vec<Item>> = match &self.items {
                 Some((k, v)) if *k == key => Rc::clone(v),
                 _ => {
-                    let v: Vec<(String, String)> = if self.step == 0 {
-                        self.types().into_iter().map(|t| (t, String::new())).collect()
+                    let v: Vec<Item> = if self.step == AddLinkStep::ChooseType {
+                        self.types().into_iter().map(|t| Item { value: t, title: String::new() }).collect()
                     } else {
                         let here = ws.active_doc().and_then(|d| d.path.clone());
                         ws.index()
@@ -318,7 +340,7 @@ impl OverlayView for AddLinkDialog {
                             .quick_open(&self.query, 12)
                             .into_iter()
                             .filter(|h| Some(&h.path) != here.as_ref())
-                            .map(|h| (h.path.to_string(), h.title))
+                            .map(|h| Item { value: h.path.to_string(), title: h.title })
                             .collect()
                     };
                     let v = Rc::new(v);
@@ -336,12 +358,16 @@ impl OverlayView for AddLinkDialog {
             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                 if items.is_empty() {
                     ui.label(
-                        RichText::new(if self.step == 0 { "Type a name: letters, digits, - and _" } else { "No note matches" })
-                            .color(pal.muted),
+                        RichText::new(if self.step == AddLinkStep::ChooseType {
+                            "Type a name: letters, digits, - and _"
+                        } else {
+                            "No note matches"
+                        })
+                        .color(pal.muted),
                     );
                 }
-                for (i, (key, title)) in items.iter().enumerate() {
-                    let label = if self.step == 0 { key.clone() } else { format!("{title}  ·  {key}") };
+                for (i, Item { value, title }) in items.iter().enumerate() {
+                    let label = if self.step == AddLinkStep::ChooseType { value.clone() } else { format!("{title}  ·  {value}") };
                     let resp = ui.selectable_label(i == self.pick, label);
                     if resp.clicked() {
                         self.pick = i;
@@ -357,8 +383,8 @@ impl OverlayView for AddLinkDialog {
             }
             ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
-                if self.step == 1 && ui.button("Back").clicked() {
-                    self.step = 0;
+                if self.step == AddLinkStep::ChooseNote && ui.button("Back").clicked() {
+                    self.step = AddLinkStep::ChooseType;
                     self.query.clone_from(&self.field);
                     self.focused = false;
                 }
@@ -367,14 +393,14 @@ impl OverlayView for AddLinkDialog {
                 }
             });
             if let Some(i) = chosen {
-                if self.step == 0 {
-                    self.field.clone_from(&items[i].0);
-                    self.step = 1;
+                if self.step == AddLinkStep::ChooseType {
+                    self.field.clone_from(&items[i].value);
+                    self.step = AddLinkStep::ChooseNote;
                     self.query.clear();
                     self.pick = 0;
                     self.focused = false;
                 } else {
-                    let target = NotePath::new(items[i].0.as_str());
+                    let target = NotePath::new(items[i].value.as_str());
                     if ws.add_typed_link(&self.field, &target) {
                         res.close = true;
                         res.jumped = true;

@@ -65,11 +65,17 @@ pub(crate) fn section_range(text: &str, section: Option<&str>) -> Option<Range<u
     Some(headings[i].offset..headings[i].offset + keep.min(body.len()))
 }
 
-fn diff(old: &str, new: &str) -> (usize, usize, usize) {
+struct ChangedChars {
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+}
+
+fn changed_chars(old: &str, new: &str) -> ChangedChars {
     let p = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
     let max = old.chars().count().min(new.chars().count()) - p;
     let s = old.chars().rev().zip(new.chars().rev()).take(max).take_while(|(a, b)| a == b).count();
-    (p, old.chars().count() - s, new.chars().count() - s)
+    ChangedChars { start: p, old_end: old.chars().count() - s, new_end: new.chars().count() - s }
 }
 
 struct Mirror {
@@ -222,17 +228,22 @@ impl EmbedEditors {
                 .inner;
             if resp.response.changed() {
                 let old = &text[section_range(&text, e.section.as_deref()).unwrap_or(0..0)];
-                let (s, oe, ne) = diff(old, &m.text);
-                let inserted: String = m.text.chars().skip(s).take(ne - s).collect();
-                let start = m.range.start;
-                let caret = resp.cursor_range.map_or(start + ne, |c| start + c.primary.index.0);
-                let kind = if oe == s && inserted.chars().count() == 1 && inserted != "\n" { EditKind::Insert } else { EditKind::Other };
-                let tx = Transaction::replace(start + s, start + oe, inserted).with_selection(Selection::cursor(caret));
+                let changed = changed_chars(old, &m.text);
+                let inserted: String = m.text.chars().skip(changed.start).take(changed.new_end - changed.start).collect();
+                let section_start = m.range.start;
+                let caret = resp.cursor_range.map_or(section_start + changed.new_end, |c| section_start + c.primary.index.0);
+                let kind = if changed.old_end == changed.start && inserted.chars().count() == 1 && inserted != "\n" {
+                    EditKind::Insert
+                } else {
+                    EditKind::Other
+                };
+                let tx = Transaction::replace(section_start + changed.start, section_start + changed.old_end, inserted)
+                    .with_selection(Selection::cursor(caret));
                 if let Some(d) = nav::embed_doc_mut(ws, doc_id)
                     && d.apply(tx, kind).is_ok()
                 {
                     m.rev = d.revision();
-                    m.range = start..start + m.text.chars().count();
+                    m.range = section_start..section_start + m.text.chars().count();
                 }
             }
         });
@@ -271,6 +282,7 @@ mod tests {
         assert_eq!(&t[section_range(t, Some("^x1")).unwrap()], "sea ^x1");
         assert_eq!(section_range(t, None), Some(0..t.len()));
         assert_eq!(section_range(t, Some("Nope")), None);
-        assert_eq!(diff("abc", "abXc"), (2, 2, 3));
+        let changed = changed_chars("abc", "abXc");
+        assert_eq!((changed.start, changed.old_end, changed.new_end), (2, 2, 3));
     }
 }

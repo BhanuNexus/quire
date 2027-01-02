@@ -55,32 +55,42 @@ fn note_name(path: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-fn task_row(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, timer: Option<(&Workspace, &str)>) -> (bool, bool) {
-    let mut toggled = false;
-    let mut opened = false;
+#[derive(Default)]
+struct RowClicks {
+    toggled: bool,
+    opened: bool,
+}
+
+const fn is_task_note(task: &Task) -> bool {
+    const OFFSET_OF_THE_WHOLE_NOTE: usize = 0;
+    task.offset == OFFSET_OF_THE_WHOLE_NOTE
+}
+
+fn task_row(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, timer: Option<(&Workspace, &str)>) -> RowClicks {
+    let mut clicks = RowClicks::default();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = space::TIGHT;
         if let Some((ws, path)) = timer.filter(|_| !task.done) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.add_space(space::ROOMY);
-                let line = (task.offset != 0).then_some((task.offset, task.text.as_str()));
+                let line = (!is_task_note(task)).then_some((task.offset, task.text.as_str()));
                 crate::task_ui::timer_button(ui, ws, pal, &NotePath::new(path), line, &task.text);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                    row_body(ui, pal, task, detail, strike, &mut toggled, &mut opened);
+                    row_body(ui, pal, task, detail, strike, &mut clicks);
                 });
             });
             return;
         }
-        row_body(ui, pal, task, detail, strike, &mut toggled, &mut opened);
+        row_body(ui, pal, task, detail, strike, &mut clicks);
     });
-    (toggled, opened)
+    clicks
 }
 
-fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, toggled: &mut bool, opened: &mut bool) {
+fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, clicks: &mut RowClicks) {
     {
         let mut done = task.done;
         if ui.checkbox(&mut done, "").on_hover_text(if task.done { "Mark not done" } else { "Mark done" }).changed() {
-            *toggled = true;
+            clicks.toggled = true;
         }
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
@@ -100,7 +110,7 @@ fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
                     .on_hover_text("Open the note at this task")
                     .clicked()
                 {
-                    *opened = true;
+                    clicks.opened = true;
                 }
                 if task.recurrence.is_some() {
                     ui.label(RichText::new("↻").size(font::SMALL).color(pal.muted))
@@ -259,11 +269,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
         if !agenda.overdue.is_empty() && fold_header(ui, st, pal, "overdue", "Overdue", agenda.overdue.len(), Some(pal.danger)) {
             for i in &agenda.overdue {
                 let detail = format!("due {} · {}", relative(i.date, today), note_name(&i.path));
-                let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
-                if t {
+                let clicks = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
+                if clicks.toggled {
                     toggle = Some((NotePath::new(&i.path), i.task.clone()));
                 }
-                if o {
+                if clicks.opened {
                     open = Some((NotePath::new(&i.path), i.task.offset));
                 }
             }
@@ -276,11 +286,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 let when = if i.date < today { format!("scheduled {}", relative(i.date, today)) } else { i.when.label().to_string() };
                 let next = i.next.map_or_default(|n| format!(" · next {}", relative(n, today)));
                 let detail = format!("{when} · {}{next}", note_name(&i.path));
-                let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
-                if t {
+                let clicks = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
+                if clicks.toggled {
                     toggle = Some((NotePath::new(&i.path), i.task.clone()));
                 }
-                if o {
+                if clicks.opened {
                     open = Some((NotePath::new(&i.path), i.task.offset));
                 }
             }
@@ -304,11 +314,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 }
                 let next = i.next.map_or_default(|n| format!(" · then {}", relative(n, today)));
                 let detail = format!("{} · {}{next}", i.when.label(), note_name(&i.path));
-                let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
-                if t {
+                let clicks = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
+                if clicks.toggled {
                     toggle = Some((NotePath::new(&i.path), i.task.clone()));
                 }
-                if o {
+                if clicks.opened {
                     open = Some((NotePath::new(&i.path), i.task.offset));
                 }
             }
@@ -332,7 +342,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
 
 fn finish(ws: &mut Workspace, mut out: PanelOut, toggle: Option<(NotePath, Task)>, open: Option<(NotePath, usize)>) -> PanelOut {
     if let Some((path, task)) = toggle {
-        if task.offset == 0 {
+        if is_task_note(&task) {
             ws.plan_request(Action::ToggleTaskNote { path, done: !task.done });
         } else {
             ws.toggle_task(&path, task.offset, &task.text);
@@ -495,15 +505,15 @@ fn view_row(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, row: &V
             detail.extend(extra.iter().map(|s| (*s).to_string()));
             detail.push(note_name(row.path.as_str()).to_string());
             let _ = key;
-            let (toggled, opened) = task_row(ui, pal, &t.task, &detail.join(" · "), false, Some((ws, row.path.as_str())));
-            if toggled {
+            let clicks = task_row(ui, pal, &t.task, &detail.join(" · "), false, Some((ws, row.path.as_str())));
+            if clicks.toggled {
                 if t.is_note {
                     ws.plan_request(Action::ToggleTaskNote { path: row.path.clone(), done: !t.task.done });
                 } else {
                     ws.plan_request(Action::ToggleTask { path: row.path.clone(), offset: t.task.offset, text: t.task.text.clone() });
                 }
             }
-            if opened {
+            if clicks.opened {
                 ws.plan_request(Action::OpenAt { path: row.path.clone(), offset: t.task.offset });
             }
         }

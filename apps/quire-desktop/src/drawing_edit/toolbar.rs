@@ -7,8 +7,8 @@ use egui::RichText;
 use quire_app::Workspace;
 use quire_canvas::drawing::Drawing;
 
-use super::tool::{SHORTCUTS, Tool};
-use super::{AS_MARKDOWN, DrawingEditor, Elsewhere};
+use super::tool::{SHORTCUTS, Tool, ToolButton};
+use super::{AS_MARKDOWN, DrawingEditor, Elsewhere, Keep};
 use crate::design::tokens::{font, inset, space};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -17,7 +17,7 @@ impl DrawingEditor {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut PanelOut) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::HAIR;
-            for (t, icon, name, keys) in Tool::ALL {
+            for ToolButton { tool: t, icon, name, keys } in Tool::BUTTONS {
                 let r = ui.selectable_label(self.tool == t, RichText::new(icon).size(font::LEAD)).on_hover_text(format!("{name} — {keys}"));
                 if r.clicked() {
                     self.finish_typing();
@@ -29,10 +29,10 @@ impl DrawingEditor {
             }
             ui.separator();
             if ui.add_enabled(self.hist.can_undo(), egui::Button::new("⟲")).on_hover_text("Undo — Ctrl+Z").clicked() {
-                self.undo(false);
+                self.undo();
             }
             if ui.add_enabled(self.hist.can_redo(), egui::Button::new("⟳")).on_hover_text("Redo — Ctrl+Shift+Z").clicked() {
-                self.undo(true);
+                self.redo();
             }
             ui.separator();
             ui.toggle_value(&mut self.grid, "Grid").on_hover_text("Show the grid — Ctrl+'");
@@ -46,9 +46,9 @@ impl DrawingEditor {
                 self.fitted = false;
             }
             ui.toggle_value(&mut self.panel, "Style").on_hover_text("The properties panel");
-            let keys = Tool::ALL
+            let keys = Tool::BUTTONS
                 .iter()
-                .map(|(_, _, name, k)| format!("{k}: {name}"))
+                .map(|b| format!("{}: {}", b.keys, b.name))
                 .chain(SHORTCUTS.iter().map(|(k, what)| {
                     format!("{}: {what}", k.replace("CloseBracket", "]").replace("OpenBracket", "[").replace("Quote", "'"))
                 }))
@@ -97,17 +97,17 @@ impl DrawingEditor {
                 );
                 if gone {
                     if ui.button("Save it again").on_hover_text("Write this drawing back under its name").clicked() {
-                        self.resolve(ws, true);
+                        self.resolve(ws, Keep::Mine);
                     }
                     if ui.button("Close").on_hover_text("Close the tab; unsaved edits are kept in a copy beside it").clicked() {
-                        self.resolve(ws, false);
+                        self.resolve(ws, Keep::Theirs);
                     }
                 } else {
                     if ui.button("Keep mine").on_hover_text("Save this version; the other is kept in a copy beside it").clicked() {
-                        self.resolve(ws, true);
+                        self.resolve(ws, Keep::Mine);
                     }
                     if ui.button("Take theirs").on_hover_text("Show the other version; your edits are kept in a copy beside it").clicked() {
-                        self.resolve(ws, false);
+                        self.resolve(ws, Keep::Theirs);
                     }
                 }
             });

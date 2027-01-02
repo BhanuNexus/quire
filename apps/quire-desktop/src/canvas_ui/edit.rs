@@ -13,11 +13,13 @@ use super::{CanvasSurface, Editing, Snapshot};
 use crate::design::tokens::{radius, stroke};
 use crate::theme::Palette;
 
+const UNDO_STEPS: usize = 200;
+
 impl CanvasSurface {
     pub(super) fn checkpoint(&mut self, sketches: &[NotePath]) {
         let sk = sketches.iter().filter_map(|p| self.sketches.get(p).map(|e| (p.clone(), e.sketch.clone()))).collect();
         self.undo.push(Snapshot { canvas: self.canvas.clone(), sketches: sk });
-        if self.undo.len() > 200 {
+        if self.undo.len() > UNDO_STEPS {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -29,14 +31,23 @@ impl CanvasSurface {
         self.last_edit = Instant::now();
     }
 
-    pub(super) fn restore(&mut self, from_undo: bool) {
-        let stack = if from_undo { &mut self.undo } else { &mut self.redo };
-        let Some(snap) = stack.pop() else { return };
-        let current = Snapshot {
+    pub(super) fn step_back(&mut self) {
+        let Some(snap) = self.undo.pop() else { return };
+        let replaced = self.restore(snap);
+        self.redo.push(replaced);
+    }
+
+    pub(super) fn step_forward(&mut self) {
+        let Some(snap) = self.redo.pop() else { return };
+        let replaced = self.restore(snap);
+        self.undo.push(replaced);
+    }
+
+    fn restore(&mut self, snap: Snapshot) -> Snapshot {
+        let replaced = Snapshot {
             canvas: self.canvas.clone(),
             sketches: snap.sketches.iter().filter_map(|(p, _)| self.sketches.get(p).map(|e| (p.clone(), e.sketch.clone()))).collect(),
         };
-        (if from_undo { &mut self.redo } else { &mut self.undo }).push(current);
         self.canvas = snap.canvas;
         for (p, s) in snap.sketches {
             if let Some(e) = self.sketches.get_mut(&p) {
@@ -47,6 +58,7 @@ impl CanvasSurface {
         self.sel.retain(|id| self.canvas.node(id).is_some());
         self.galleys.clear();
         self.touch();
+        replaced
     }
 
     pub(super) fn new_id(&mut self) -> String {
@@ -95,8 +107,8 @@ impl CanvasSurface {
         let mut g = Node::new(&id, NodeKind::Group, 0, 0, 1, 1);
         g.set_rect(b.expand(30.0));
         g.label = Some("Group".into());
-        let at = idx.iter().copied().min().unwrap_or(0);
-        self.canvas.nodes.insert(at, g);
+        let behind_its_members = idx.iter().copied().min().unwrap_or(0);
+        self.canvas.nodes.insert(behind_its_members, g);
         self.sel = vec![id.clone()];
         self.editing = Some(Editing::Label { id, buf: "Group".into() });
     }

@@ -299,10 +299,16 @@ fn flag_citations(ws: &Workspace, path: &NotePath, mut text: String) -> String {
     text
 }
 
+#[derive(Clone, Copy)]
+struct FirstRunEstimate {
+    passages: usize,
+    unread: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct TrustSettingsUi {
-    estimate: Option<mpsc::Receiver<(usize, usize)>>,
-    confirm: Option<(usize, usize)>,
+    counting: Option<mpsc::Receiver<(usize, usize)>>,
+    estimate_to_confirm: Option<FirstRunEstimate>,
 }
 
 pub(crate) const fn settings_available(ws: &Workspace) -> bool {
@@ -394,19 +400,19 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                             std::thread::Builder::new().name("quire-trust".into()).spawn(move || {
                                 let _ = tx.send(quire_app::trust_jobs::claims::estimate(&vault, &notes, &name));
                             }).expect("the system starts a thread");
-                            st.estimate = Some(rx);
+                            st.counting = Some(rx);
                         }
                     } else {
                         ws.settings.trust.contradictions = false;
-                        st.confirm = None;
+                        st.estimate_to_confirm = None;
                         changed = true;
                     }
                 }
-                if let Some(rx) = &st.estimate {
+                if let Some(rx) = &st.counting {
                     match rx.try_recv() {
-                        Ok(e) => {
-                            st.confirm = Some(e);
-                            st.estimate = None;
+                        Ok((passages, unread)) => {
+                            st.estimate_to_confirm = Some(FirstRunEstimate { passages, unread });
+                            st.counting = None;
                         }
                         Err(mpsc::TryRecvError::Empty) => {
                             ui.horizontal(|ui| {
@@ -415,21 +421,21 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                             });
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                         }
-                        Err(mpsc::TryRecvError::Disconnected) => st.estimate = None,
+                        Err(mpsc::TryRecvError::Disconnected) => st.counting = None,
                     }
                 }
-                if let Some((total, missing)) = st.confirm {
+                if let Some(FirstRunEstimate { passages, unread }) = st.estimate_to_confirm {
                     egui::Frame::NONE.stroke(Stroke::new(stroke::HAIRLINE, pal.border)).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let cap = ws.settings.trust.claims_daily_cap;
-                        let mut text = format!("About {missing} passage{} → {missing} request{} to {} to list claims", if missing == 1 { "" } else { "s" }, if missing == 1 { "" } else { "s" }, m.name());
-                        if total > missing {
-                            let _ = write!(text, " ({} already read)", total - missing);
+                        let mut text = format!("About {unread} passage{} → {unread} request{} to {} to list claims", if unread == 1 { "" } else { "s" }, if unread == 1 { "" } else { "s" }, m.name());
+                        if passages > unread {
+                            let _ = write!(text, " ({} already read)", passages - unread);
                         }
                         text.push_str(", then one request per pair of claims to compare.");
                         ui.label(RichText::new(text).size(font::SMALL).color(pal.text));
                         if cloud {
-                            let days = missing.div_ceil(cap.max(1) as usize).max(1);
+                            let days = unread.div_ceil(cap.max(1) as usize).max(1);
                             note(ui, pal, format!("Your notes' passages are sent to {}. At {cap} requests a day this takes about {days} day{}.", m.name(), if days == 1 { "" } else { "s" }));
                         } else {
                             note(ui, pal, "The model runs on this computer or your own server: nothing leaves it.");
@@ -437,11 +443,11 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                         ui.horizontal(|ui| {
                             if ui.button("Turn on").clicked() {
                                 ws.settings.trust.contradictions = true;
-                                st.confirm = None;
+                                st.estimate_to_confirm = None;
                                 changed = true;
                             }
                             if ui.button("Cancel").clicked() {
-                                st.confirm = None;
+                                st.estimate_to_confirm = None;
                             }
                         });
                     });

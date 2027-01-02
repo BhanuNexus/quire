@@ -11,7 +11,7 @@ use quire_app::workspace::NoticeLevel;
 use quire_canvas::drawing::Drawing;
 use quire_canvas::excalidraw;
 
-use super::{DrawingEditor, Elsewhere, SAVE_AFTER};
+use super::{DrawingEditor, Elsewhere, Keep, OnConflict, SAVE_AFTER};
 
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
@@ -131,7 +131,8 @@ impl DrawingEditor {
             .filter(|p| drawings::read_drawing_in(vault, p).is_ok_and(|t| t == self.disk_text))
             .take(2)
             .collect();
-        (found.len() == 1).then(|| found[0].clone())
+        let [only_match] = found.as_slice() else { return None };
+        Some(only_match.clone())
     }
 
     pub(super) fn title_text(&self) -> String {
@@ -140,10 +141,10 @@ impl DrawingEditor {
     }
 
     pub(super) fn save(&mut self, ws: &mut Workspace) {
-        self.save_as(ws, true);
+        self.save_as(ws, OnConflict::Ask);
     }
 
-    pub(super) fn save_as(&mut self, ws: &mut Workspace, ask: bool) {
+    pub(super) fn save_as(&mut self, ws: &mut Workspace, on_conflict: OnConflict) {
         let Some(d) = &self.d else { return };
         if !self.dirty || self.error.is_some() || self.conflict.is_some() {
             return;
@@ -163,7 +164,7 @@ impl DrawingEditor {
             }
             Saved::ChangedElsewhere(theirs) => {
                 self.conflict = Some(Elsewhere::from(theirs));
-                if ask {
+                if on_conflict == OnConflict::Ask {
                     ws.notify(NoticeLevel::Warn, format!("“{}” changed elsewhere: choose what to keep", self.title_text()));
                 } else {
                     ws.notify(
@@ -187,8 +188,8 @@ impl DrawingEditor {
         }
     }
 
-    pub(super) fn resolve(&mut self, ws: &mut Workspace, keep_mine: bool) {
-        if !keep_mine && self.conflict == Some(Elsewhere::Deleted) {
+    pub(super) fn resolve(&mut self, ws: &mut Workspace, keep: Keep) {
+        if keep == Keep::Theirs && self.conflict == Some(Elsewhere::Deleted) {
             if self.keep_edits_in_copy(ws) {
                 self.done = true;
             }
@@ -196,7 +197,8 @@ impl DrawingEditor {
         }
         let Some(theirs) = self.conflict.take() else { return };
         let mine = self.d.as_ref().map(Drawing::to_text);
-        let (copy_text, label) = if keep_mine { (theirs.text().map(str::to_string), "changed elsewhere") } else { (mine, "my edits") };
+        let (copy_text, label) =
+            if keep == Keep::Mine { (theirs.text().map(str::to_string), "changed elsewhere") } else { (mine, "my edits") };
         if let Some(t) = copy_text {
             let Some(vault) = self.vault.clone() else { return };
             let Some(copy) = drawings::copy_path_in(&vault, &self.path, label) else { return };
@@ -207,7 +209,7 @@ impl DrawingEditor {
             }
             ws.notify(NoticeLevel::Info, format!("The other version is in “{}”", copy.file_name()));
         }
-        if keep_mine {
+        if keep == Keep::Mine {
             self.disk_text = theirs.text().unwrap_or_default().to_string();
             self.dirty = true;
             self.save(ws);

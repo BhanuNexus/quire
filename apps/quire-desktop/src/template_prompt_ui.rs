@@ -61,10 +61,6 @@ fn fields(ui: &mut Ui, id: Id, column: Option<Column<'_>>, prompts: &[Prompt], a
 }
 
 pub(crate) fn folder_of(spec: &ViewSpec, from: Option<&NotePath>) -> Option<String> {
-    view_folder(spec, from)
-}
-
-fn view_folder(spec: &ViewSpec, from: Option<&NotePath>) -> Option<String> {
     spec.from.iter().find_map(|s| match s {
         Source::Folder(f) => {
             let base = from.map_or("", |p| p.folder());
@@ -134,7 +130,7 @@ fn submit(ws: &Workspace, spec: &ViewSpec, from: Option<&NotePath>, template: &N
     ws.plan_request(Action::New {
         template: template.clone(),
         title: None,
-        folder: view_folder(spec, from),
+        folder: folder_of(spec, from),
         answers: form.answers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         preset,
     });
@@ -244,9 +240,9 @@ mod tests {
     #[test]
     fn new_notes_go_in_the_views_folder() {
         let spec = quire_app::index::views::parse("from: ./Projects/, #x\nnew: Templates/P").unwrap();
-        assert_eq!(view_folder(&spec, Some(&NotePath::new("Work/Board.md"))).as_deref(), Some("Work/Projects"));
+        assert_eq!(folder_of(&spec, Some(&NotePath::new("Work/Board.md"))).as_deref(), Some("Work/Projects"));
         let spec = quire_app::index::views::parse("from: Areas/\n").unwrap();
-        assert_eq!(view_folder(&spec, None).as_deref(), Some("Areas"));
-        assert_eq!(view_folder(&quire_app::index::views::parse("from: #x").unwrap(), None), None);
+        assert_eq!(folder_of(&spec, None).as_deref(), Some("Areas"));
+        assert_eq!(folder_of(&quire_app::index::views::parse("from: #x").unwrap(), None), None);
     }
 }

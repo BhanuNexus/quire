@@ -15,11 +15,25 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-type Suggestions = Vec<(String, Vec<String>)>;
+struct Suggestion {
+    title: String,
+    changes_in_words: Vec<String>,
+}
+
+struct SuggestionsShown {
+    path: NotePath,
+    revision: u64,
+    worked_out_at: Instant,
+    suggestions: Vec<Suggestion>,
+}
+
+const WORKED_OUT_AGAIN_AFTER: Duration = Duration::from_secs(2);
+const SUGGESTIONS_SHOWN: usize = 3;
+const CHANGES_SHOWN: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct CanvasUi {
-    review: Option<(NotePath, u64, Instant, Suggestions)>,
+    review: Option<SuggestionsShown>,
 }
 
 fn is_canvas(p: &NotePath) -> bool {
@@ -30,7 +44,7 @@ pub(crate) fn banner_available(ws: &Workspace) -> bool {
     ws.active_doc().and_then(|d| d.path.as_ref()).is_some_and(is_canvas)
 }
 
-fn suggestions(ws: &Workspace, path: &NotePath, current: &str) -> Suggestions {
+fn suggestions(ws: &Workspace, path: &NotePath, current: &str) -> Vec<Suggestion> {
     let Some(store) = ws.agent_store() else { return Vec::new() };
     let filter = ProposalFilter { status: Some(ProposalStatus::Pending), path: Some(path.clone()), ..ProposalFilter::default() };
     let before = quire_canvas::parse(current).unwrap_or_default();
@@ -45,8 +59,8 @@ fn suggestions(ws: &Workspace, path: &NotePath, current: &str) -> Suggestions {
                 .find(|c| c.path.as_ref() == Some(path) && c.state.is_none())
                 .and_then(|c| c.new_text.clone().or_else(|| c.text.clone()))?;
             let after = quire_canvas::parse(&new_text).ok()?;
-            let words: Vec<String> = ops::diff(&before, &after).iter().map(ops::Change::describe).collect();
-            Some((format!("{} · {}", p.actor.label, p.title), words))
+            let changes_in_words = ops::diff(&before, &after).iter().map(ops::Change::describe).collect();
+            Some(Suggestion { title: format!("{} · {}", p.actor.label, p.title), changes_in_words })
         })
         .collect()
 }
@@ -55,13 +69,12 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, 
     let out = PanelOut::default();
     let Some(doc) = ws.active_doc() else { return out };
     let Some(path) = doc.path.clone() else { return out };
-    let rev = doc.revision();
-    let fresh = st.canvas.review.as_ref().is_some_and(|(p, r, t, _)| *p == path && *r == rev && t.elapsed() < Duration::from_secs(2));
-    if !fresh {
-        let list = suggestions(ws, &path, &doc.text());
-        st.canvas.review = Some((path.clone(), rev, Instant::now(), list));
+    let revision = doc.revision();
+    let is_current = |s: &SuggestionsShown| s.path == path && s.revision == revision && s.worked_out_at.elapsed() < WORKED_OUT_AGAIN_AFTER;
+    if !st.canvas.review.as_ref().is_some_and(is_current) {
+        let suggestions = suggestions(ws, &path, &doc.text());
+        st.canvas.review = Some(SuggestionsShown { path: path.clone(), revision, worked_out_at: Instant::now(), suggestions });
     }
-    let list = st.canvas.review.as_ref().map_or_default(|(_, _, _, l)| l.clone());
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Canvas shown as text").color(pal.strong));
         ui.label(RichText::new("· each line is one card or connection, so suggestions are reviewed card by card.").color(pal.muted));
@@ -69,13 +82,13 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, 
             ws.request_ui(UiRequest::OpenFile(path.clone()));
         }
     });
-    for (title, words) in list.iter().take(3) {
+    for Suggestion { title, changes_in_words } in st.canvas.review.iter().flat_map(|r| &r.suggestions).take(SUGGESTIONS_SHOWN) {
         ui.label(RichText::new(title).size(font::SMALL).color(pal.text));
-        for w in words.iter().take(8) {
+        for w in changes_in_words.iter().take(CHANGES_SHOWN) {
             ui.label(RichText::new(format!("   • {w}")).size(font::SMALL).color(pal.muted));
         }
-        if words.len() > 8 {
-            ui.label(RichText::new(format!("   and {} more", words.len() - 8)).size(font::SMALL).color(pal.muted));
+        if changes_in_words.len() > CHANGES_SHOWN {
+            ui.label(RichText::new(format!("   and {} more", changes_in_words.len() - CHANGES_SHOWN)).size(font::SMALL).color(pal.muted));
         }
     }
     out

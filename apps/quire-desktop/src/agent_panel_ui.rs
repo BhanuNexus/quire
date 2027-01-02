@@ -29,6 +29,9 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
+const MODEL_LOOKED_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
+const STOPPED_RUN_ABANDONED_AFTER: Duration = Duration::from_secs(3);
+
 enum Msg {
     Run(RunEvent),
     Acp(AcpEvent),
@@ -62,6 +65,12 @@ enum Mention {
     Tag(String),
 }
 
+#[derive(Clone, Copy)]
+struct PromptReading {
+    done: u32,
+    total: u32,
+}
+
 pub(crate) struct AgentPanelUi {
     conv: Conversation,
     input: String,
@@ -76,7 +85,7 @@ pub(crate) struct AgentPanelUi {
     pending: Option<Pending>,
     vault: Option<PathBuf>,
     usage: Usage,
-    reading: Option<(u32, u32)>,
+    prompt_reading: Option<PromptReading>,
     md: CommonMarkCache,
     focus_input: bool,
     model: Option<(String, Instant, Option<PanelModel>)>,
@@ -98,7 +107,7 @@ impl Default for AgentPanelUi {
             pending: None,
             vault: None,
             usage: Usage::default(),
-            reading: None,
+            prompt_reading: None,
             md: CommonMarkCache::default(),
             focus_input: false,
             model: None,
@@ -120,7 +129,7 @@ impl AgentPanelUi {
             st.ai_local.llm_model,
             st.ai_local.experimental
         );
-        let fresh = self.model.as_ref().is_some_and(|(k, at, _)| *k == key && at.elapsed() < Duration::from_secs(5));
+        let fresh = self.model.as_ref().is_some_and(|(k, at, _)| *k == key && at.elapsed() < MODEL_LOOKED_UP_AGAIN_AFTER);
         if !fresh {
             self.model = Some((key, Instant::now(), quire_app::ai::panel_chat(st)));
         }
@@ -417,7 +426,7 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
             }
         }
     }
-    if let Some((done, total)) = p.reading.filter(|_| p.running.is_some()) {
+    if let Some(PromptReading { done, total }) = p.prompt_reading.filter(|_| p.running.is_some()) {
         ui.label(RichText::new(reading_line(done, total)).size(font::SMALL).italics().color(pal.muted));
     }
     if let Some(id) = review.and_then(|s| ProposalId::parse(&s)) {
@@ -710,7 +719,7 @@ impl AgentPanelUi {
                 other => events.push(other),
             }
         }
-        let abandoned = finished.is_none() && r.stop_at.is_some_and(|t| t.elapsed() > Duration::from_secs(3));
+        let abandoned = finished.is_none() && r.stop_at.is_some_and(|t| t.elapsed() > STOPPED_RUN_ABANDONED_AFTER);
         for e in events {
             self.apply(e);
         }
@@ -744,13 +753,13 @@ impl AgentPanelUi {
     fn apply(&mut self, m: Msg) {
         match m {
             Msg::Run(ev) => match ev {
-                RunEvent::Reading { done, total } => self.reading = (done < total).then_some((done, total)),
+                RunEvent::Reading { done, total } => self.prompt_reading = (done < total).then_some(PromptReading { done, total }),
                 RunEvent::Text(t) => {
-                    self.reading = None;
+                    self.prompt_reading = None;
                     self.conv.push_text(&t);
                 }
                 RunEvent::ToolStarted { id, summary, .. } => {
-                    self.reading = None;
+                    self.prompt_reading = None;
                     self.conv.items.push(Item::Tool { id, summary, detail: String::new(), is_error: false, running: true });
                 }
                 RunEvent::ToolFinished { id, summary, detail, is_error } => {

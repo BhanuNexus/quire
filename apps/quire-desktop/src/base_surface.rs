@@ -152,7 +152,16 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
     action
 }
 
-type TableKey = (u64, u64, usize, i64);
+const REREAD_AFTER: Duration = Duration::from_secs(2);
+const REREAD_AFTER_A_DROP: Duration = Duration::from_millis(300);
+
+#[derive(PartialEq, Eq)]
+struct TableKey {
+    index_version: u64,
+    text_hash: u64,
+    view: usize,
+    minute: i64,
+}
 
 pub(crate) struct BaseSurface {
     path: NotePath,
@@ -174,7 +183,7 @@ impl BaseSurface {
         let minute = quire_base::time::now_ms() / 60_000;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.text.hash(&mut h);
-        let key = (ws.index().version(), h.finish(), view, minute);
+        let key = TableKey { index_version: ws.index().version(), text_hash: h.finish(), view, minute };
         match &self.table {
             Some((k, t)) if *k == key => Rc::clone(t),
             _ => {
@@ -186,7 +195,7 @@ impl BaseSurface {
     }
 
     fn refresh(&mut self, ws: &Workspace) {
-        if self.read_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        if self.read_at.is_some_and(|t| t.elapsed() < REREAD_AFTER) {
             return;
         }
         self.read_at = Some(Instant::now());
@@ -266,7 +275,7 @@ impl Surface for BaseSurface {
                     }
                 };
                 if ui.ctx().input(|i| i.pointer.any_released()) {
-                    self.read_at = Instant::now().checked_sub(Duration::from_millis(1700));
+                    self.read_at = Instant::now().checked_sub(REREAD_AFTER.saturating_sub(REREAD_AFTER_A_DROP));
                 }
                 match action {
                     Some(ViewAction::Open(p)) => {

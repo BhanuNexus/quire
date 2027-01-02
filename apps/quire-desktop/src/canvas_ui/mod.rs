@@ -43,8 +43,9 @@ use crate::theme::Palette;
 const GRID: f32 = 20.0;
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 4.0;
-const DETAIL_ZOOM: f32 = 0.45;
+const CARD_CONTENT_ZOOM: f32 = 0.45;
 const SAVE_AFTER: Duration = Duration::from_millis(600);
+const RETRY_AFTER: Duration = SAVE_AFTER.saturating_mul(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -70,7 +71,12 @@ enum Editing {
     EdgeLabel { id: String, buf: String },
 }
 
-type MenuAt = ((f32, f32), Option<String>, Option<String>);
+#[derive(Debug, Clone)]
+struct MenuTarget {
+    at: (f32, f32),
+    node: Option<String>,
+    edge: Option<String>,
+}
 
 #[derive(Clone)]
 struct Snapshot {
@@ -136,11 +142,11 @@ pub(crate) struct CanvasSurface {
     sketches: HashMap<NotePath, SketchEntry>,
     seed: u64,
     add: Option<AddPopup>,
-    menu_at: Option<MenuAt>,
+    menu_at: Option<MenuTarget>,
     last_frame_ms: f32,
     ctx: Option<egui::Context>,
     save_failed: bool,
-    hold: Option<String>,
+    version_without_copy: Option<String>,
 }
 
 impl CanvasSurface {
@@ -180,7 +186,7 @@ impl CanvasSurface {
             last_frame_ms: 0.0,
             ctx: None,
             save_failed: false,
-            hold: None,
+            version_without_copy: None,
         }
     }
 }
@@ -205,7 +211,7 @@ impl Surface for CanvasSurface {
             && self.save_failed
             && let Some(ctx) = &self.ctx
         {
-            ctx.request_repaint_after(SAVE_AFTER * 4);
+            ctx.request_repaint_after(RETRY_AFTER);
         }
     }
 

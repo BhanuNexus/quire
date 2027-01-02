@@ -332,8 +332,8 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 let words = format!("{} · {} — {}", t, st.graph.nodes[a].title, st.graph.nodes[b].title);
                 labels.push((pa.lerp(pb, 0.5), words, color));
             }
-            let small = st.graph.nodes.len() <= 40;
-            let zoomed = st.zoom > 0.75;
+            let every_title_fits = st.graph.nodes.len() <= 40;
+            let hubs_are_labelled = st.zoom > 0.75;
             for (i, n) in st.graph.nodes.iter().enumerate() {
                 let c = st.to_screen(rect, st.layout.pos[i]);
                 if !rect.expand(20.0).contains(c) {
@@ -355,7 +355,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                     painter.circle_stroke(c, r + 3.5, Stroke::new(stroke::REGULAR, pal.accent.gamma_multiply(0.5)));
                 }
                 painter.circle_filled(c, r, fill);
-                let label = hovered == Some(i) || is_focus || small || (!dim && zoomed && n.degree >= 2) || near;
+                let label = hovered == Some(i) || is_focus || every_title_fits || (!dim && hubs_are_labelled && n.degree >= 2) || near;
                 if label {
                     let color = if hovered == Some(i) || is_focus {
                         pal.strong

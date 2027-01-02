@@ -222,7 +222,7 @@ fn a_change_elsewhere_is_never_written_over() {
     assert_eq!(r.disk("Release.excalidraw"), theirs2, "theirs is untouched");
     r.autosave();
     assert_eq!(r.disk("Release.excalidraw"), theirs2, "and stays untouched");
-    r.ed.resolve(&mut r.ws, true);
+    r.ed.resolve(&mut r.ws, Keep::Mine);
     assert!(r.ed.conflict.is_none());
     assert_eq!(r.disk("Release (changed elsewhere).excalidraw"), theirs2);
     assert!(r.disk("Release.excalidraw").contains("\"isDeleted\": true"));
@@ -472,7 +472,7 @@ fn the_editor_keeps_its_layout() {
 }
 
 #[test]
-fn drawings_not_shown_autosave() {
+fn a_drawing_in_a_hidden_tab_autosaves_and_takes_in_changes_made_elsewhere() {
     let mut r = Rig::new(&[("Release.excalidraw", RELEASE)], "Release.excalidraw");
     r.ed.sel = vec!["dia1".into()];
     r.key(Key::ArrowRight, Modifiers::NONE);
@@ -496,7 +496,7 @@ fn drawings_not_shown_autosave() {
 }
 
 #[test]
-fn no_edit_no_write() {
+fn opening_and_closing_without_an_edit_writes_nothing() {
     let crlf = ROADMAP.replace('\n', "\r\n");
     let mut r = Rig::new(&[("Sketch.excalidraw.md", &crlf)], "Sketch.excalidraw.md");
     r.ed.save(&mut r.ws);
@@ -509,7 +509,7 @@ fn no_edit_no_write() {
 }
 
 #[test]
-fn renamed_and_deleted_drawings() {
+fn a_renamed_drawing_is_followed_and_a_deleted_one_asks_and_is_never_recreated() {
     let mut r = Rig::new(&[("Release.excalidraw", RELEASE)], "Release.excalidraw");
     let v = r.ws.vault().unwrap().clone();
     v.storage().rename(&NotePath::new("Release.excalidraw"), &NotePath::new("Plan.excalidraw")).unwrap();
@@ -530,7 +530,7 @@ fn renamed_and_deleted_drawings() {
     r.autosave();
     assert_eq!(r.ed.conflict, Some(Elsewhere::Deleted));
     assert!(!v.exists(&NotePath::new("Plan.excalidraw")));
-    r.ed.resolve(&mut r.ws, false);
+    r.ed.resolve(&mut r.ws, Keep::Theirs);
     assert!(r.ed.done, "Close");
     assert!(!r.ed.dirty, "the edit is already kept in a copy (0.13.2)");
     assert!(v.exists(&NotePath::new("Plan (unsaved edits 1).excalidraw")), "the edits are kept in a copy");

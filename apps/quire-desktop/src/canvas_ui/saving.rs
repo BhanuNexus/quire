@@ -68,8 +68,8 @@ impl CanvasSurface {
                 Err(_) => {}
             }
         }
-        let canon = |t: &str| quire_canvas::parse(t).map(|c| quire_canvas::to_canonical(&c));
-        let (Ok(base), Ok(other)) = (canon(&self.disk_text), canon(&theirs)) else {
+        let one_node_per_line = |t: &str| quire_canvas::parse(t).map(|c| quire_canvas::to_canonical(&c));
+        let (Ok(base), Ok(other)) = (one_node_per_line(&self.disk_text), one_node_per_line(&theirs)) else {
             self.keep_theirs(ws, vault, &theirs, "changed elsewhere in a form Quire can't read");
             self.disk_text = theirs;
             self.dirty = true;
@@ -95,10 +95,10 @@ impl CanvasSurface {
         drawings::keep_their_version(ws, vault, &self.path, theirs);
         let name = self.path.file_name().to_string();
         if let Some(copy) = self.write_copy(vault, theirs) {
-            self.hold = None;
+            self.version_without_copy = None;
             ws.notify(NoticeLevel::Warn, format!("{name} {what}; your version is kept and the other is in {}.", copy.file_name()));
         } else {
-            self.hold = Some(theirs.to_string());
+            self.version_without_copy = Some(theirs.to_string());
             ws.notify(
                 NoticeLevel::Warn,
                 format!(
@@ -127,11 +127,11 @@ impl CanvasSurface {
         }
         let name = self.path.file_name().to_string();
         let mut failure: Option<String> = None;
-        if let Some(theirs) = self.hold.take() {
+        if let Some(theirs) = self.version_without_copy.take() {
             if let Some(copy) = self.write_copy(&vault, &theirs) {
                 ws.notify(NoticeLevel::Info, format!("A copy of the other version of {name} is now in {}.", copy.file_name()));
             } else {
-                self.hold = Some(theirs);
+                self.version_without_copy = Some(theirs);
                 failure = Some("a copy of the version changed elsewhere can't be written".to_string());
             }
         }
@@ -166,11 +166,11 @@ impl CanvasSurface {
                 Saved::Failed(m) => failure = Some(m),
             }
         }
-        let same = quire_canvas::parse(&self.disk_text).is_ok_and(|c| c == self.canvas);
-        if self.hold.is_some() {
-        } else if same {
+        let is_unchanged = quire_canvas::parse(&self.disk_text).is_ok_and(|c| c == self.canvas);
+        let may_replace_the_file = self.version_without_copy.is_none();
+        if may_replace_the_file && is_unchanged {
             self.dirty = false;
-        } else {
+        } else if may_replace_the_file {
             let text = quire_canvas::to_canonical(&self.canvas);
             match drawings::save_drawing_in(ws, &vault, &self.path, &self.disk_text, &text) {
                 Saved::Written => {
@@ -208,7 +208,7 @@ impl CanvasSurface {
 
     pub(super) fn save_last_resort(&mut self) {
         let Some(vault) = self.vault.clone() else { return };
-        if (self.error.is_some() && !self.has_unsaved()) || self.hold.is_some() {
+        if (self.error.is_some() && !self.has_unsaved()) || self.version_without_copy.is_some() {
             return;
         }
         #[expect(clippy::iter_over_hash_type, reason = "each dirty sketch is written to its own file; the order changes nothing written")]
@@ -252,7 +252,7 @@ impl CanvasSurface {
 
     pub(super) fn drop_edits(&mut self) {
         self.dirty = false;
-        self.hold = None;
+        self.version_without_copy = None;
         #[expect(clippy::iter_over_hash_type, reason = "clears a flag on each")]
         for e in self.sketches.values_mut() {
             e.dirty = false;

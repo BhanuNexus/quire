@@ -49,9 +49,9 @@ fn edits_save_in_canonical_form_and_keep_unknown_keys() {
     assert_eq!(saved.lines().count(), 5, "{saved}");
     assert!(saved.contains("\"styleAttributes\":{\"shape\":\"pill\"}"), "unknown keys kept: {saved}");
     assert!(saved.contains("# New card"));
-    s.restore(true);
+    s.step_back();
     assert_eq!(s.canvas.node("a").and_then(|n| n.color.clone()), None, "undo");
-    s.restore(false);
+    s.step_forward();
     assert_eq!(s.canvas.node("a").and_then(|n| n.color.clone()).as_deref(), Some("4"), "redo");
 }
 
@@ -120,7 +120,7 @@ fn drawing_makes_a_sketch_card_and_an_svg() {
         }
     }
     s.drag = d;
-    s.end_drag(&mut ws, Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.0)));
+    s.end_drag();
     let n = s.canvas.nodes.last().unwrap().clone();
     assert!(CanvasSurface::is_sketch(&n));
     assert!(n.width > 60 && n.height > 20, "{n:?}");
@@ -275,7 +275,7 @@ fn an_unreadable_outside_change_leaves_the_edits_visible_and_saveable() {
     ws.vault().unwrap().write(&"U.canvas".into(), odd).unwrap();
     s.absorb(&mut ws);
     assert!(s.error.is_none(), "the edits are not hidden behind the error page");
-    assert!(s.hold.is_none(), "their version was kept in a copy");
+    assert!(s.version_without_copy.is_none(), "their version was kept in a copy");
     assert!(ws.vault().unwrap().exists(&"U (changed elsewhere).canvas".into()));
     s.save(&mut ws);
     assert!(!s.has_unsaved());
@@ -309,7 +309,7 @@ fn a_conflict_without_a_copy_does_not_save_over_their_version() {
     let theirs = TWO.replace("\"text\":\"A\"", "\"text\":\"theirs\"");
     std::fs::write(dir.path().join("M.canvas"), &theirs).unwrap();
     s.absorb(&mut ws);
-    assert!(s.hold.is_some(), "held until a copy can be written");
+    assert!(s.version_without_copy.is_some(), "held until a copy can be written");
     assert!(ws.notices(Duration::from_mins(1)).any(|n| n.text.contains("couldn't write a copy")), "the notice says what is true");
     s.save(&mut ws);
     assert_eq!(std::fs::read_to_string(dir.path().join("M.canvas")).unwrap(), theirs, "theirs is not saved over");
@@ -323,7 +323,7 @@ fn a_conflict_without_a_copy_does_not_save_over_their_version() {
     assert!(vault.history(&"M.canvas".into()).iter().any(|v| vault.read_snapshot(v).is_ok_and(|t| t == theirs)), "theirs is in history");
     std::fs::remove_file(dir.path().join("M (changed elsewhere 7).canvas")).unwrap();
     s.save(&mut ws);
-    assert!(s.hold.is_none() && !s.dirty);
+    assert!(s.version_without_copy.is_none() && !s.dirty);
     assert_eq!(std::fs::read_to_string(dir.path().join("M (changed elsewhere 7).canvas")).unwrap(), theirs);
     assert!(std::fs::read_to_string(dir.path().join("M.canvas")).unwrap().contains("ours"));
 }
@@ -353,7 +353,7 @@ fn a_stuck_canvas_can_be_saved_as_a_copy() {
 }
 
 #[test]
-fn text_cards_use_the_preview_renderer() {
+fn text_cards_are_laid_out_once_by_the_preview_renderer() {
     fn texts(s: &egui::Shape, out: &mut String) {
         match s {
             egui::Shape::Text(t) => out.push_str(&t.galley.job.text),

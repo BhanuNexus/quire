@@ -8,7 +8,7 @@ use quire_app::workspace::UiRequest;
 use quire_canvas::NodeKind;
 use quire_canvas::geom;
 
-use super::{CanvasSurface, DETAIL_ZOOM, Editing};
+use super::{CARD_CONTENT_ZOOM, CanvasSurface, Editing};
 
 impl CanvasSurface {
     pub(super) fn open_card(&self, ws: &mut Workspace, ctx: &egui::Context, id: &str) -> bool {
@@ -40,7 +40,7 @@ impl CanvasSurface {
     }
 
     pub(super) fn link_at(&self, rect: Rect, p: Pos2) -> Option<String> {
-        if self.zoom < DETAIL_ZOOM {
+        if self.zoom < CARD_CONTENT_ZOOM {
             return None;
         }
         let cp = self.to_canvas(rect, p);

@@ -15,17 +15,23 @@ use crate::theme::Palette;
 
 type Later = Box<dyn FnOnce(&mut Workspace, &mut ConnectionsUi)>;
 
+struct LimitsDraft {
+    connection: String,
+    tags: String,
+    folders: String,
+}
+
 pub(crate) struct ConnectionsUi {
     cache: Option<(Instant, Vec<Connection>)>,
     open: Option<String>,
     kinds: [bool; 4],
     filter: String,
-    limits: Option<(String, String, String)>,
+    limits_draft: Option<LimitsDraft>,
 }
 
 impl Default for ConnectionsUi {
     fn default() -> Self {
-        Self { cache: None, open: None, kinds: [true; 4], filter: String::new(), limits: None }
+        Self { cache: None, open: None, kinds: [true; 4], filter: String::new(), limits_draft: None }
     }
 }
 
@@ -132,11 +138,11 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
                     st.open = if open { None } else { Some(c.key.clone()) };
                 }
                 if ui.button("Limit to tags or folders…").clicked() {
-                    st.limits = Some((
-                        c.key.clone(),
-                        c.allow_tags.clone().unwrap_or_default().join(", "),
-                        c.allow_folders.clone().unwrap_or_default().join(", "),
-                    ));
+                    st.limits_draft = Some(LimitsDraft {
+                        connection: c.key.clone(),
+                        tags: c.allow_tags.clone().unwrap_or_default().join(", "),
+                        folders: c.allow_folders.clone().unwrap_or_default().join(", "),
+                    });
                 }
                 if c.revoked {
                     if ui.button("Restore access").on_hover_text("Other devices ask before they apply this.").clicked() {
@@ -165,7 +171,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
                     }
                 }
             });
-            if st.limits.as_ref().is_some_and(|(k, _, _)| *k == c.key) {
+            if st.limits_draft.as_ref().is_some_and(|l| l.connection == c.key) {
                 limits_editor(ui, ws, st, c, pal);
             }
             if st.open.as_deref() == Some(c.key.as_str()) {
@@ -207,7 +213,7 @@ fn revoke(ws: &mut Workspace, c: &Connection) {
 }
 
 fn limits_editor(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi, c: &Connection, pal: &Palette) {
-    let Some((_, tags, folders)) = st.limits.as_mut() else { return };
+    let Some(LimitsDraft { tags, folders, .. }) = st.limits_draft.as_mut() else { return };
     ui.separator();
     ui.label(
         RichText::new("It sees only notes with one of these tags, or in one of these folders. Leave both empty for no limit.")
@@ -240,7 +246,7 @@ fn limits_editor(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi, 
         st.cache = None;
     }
     if save || cancel {
-        st.limits = None;
+        st.limits_draft = None;
     }
 }
 

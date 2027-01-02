@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use quire_spell::{Speller, UserDictionary};
 
-const EVERYDAY: &[&str] = &[
+const WORDS_NOTES_AND_QUIRE_USE: &[&str] = &[
     "ok",
     "okay",
     "todo",
@@ -127,7 +127,7 @@ pub(crate) fn speller(lang: &str, ctx: &egui::Context) -> Option<Arc<Speller>> {
                     {
                         s.set_user_dictionary(dict);
                     }
-                    for w in EVERYDAY {
+                    for w in WORDS_NOTES_AND_QUIRE_USE {
                         s.ignore(w);
                     }
                     Slot::Ready(Arc::new(s))

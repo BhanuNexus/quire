@@ -7,11 +7,22 @@ use egui::{Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stro
 use quire_app::Workspace;
 use quire_canvas::drawing::{self, Align, Drawing, Z};
 
+use super::drag::rotate_around;
+use super::paint::View;
 use super::tool::Tool;
+use super::view::{Handle, Handles};
 use super::{Drag, DrawingEditor, GRID, ZOOM_REST, paint};
 use crate::design::tokens::{font, radius, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
+
+const ACCENT: Color32 = Color32::from_rgb(105, 101, 219);
+const CLOSEST_GRID_LINES: f64 = 6.0;
+
+struct LinkBadge {
+    rect: Rect,
+    link: String,
+}
 
 impl DrawingEditor {
     pub(super) fn open_link(ws: &mut Workspace, ctx: &egui::Context, link: &str, out: &mut PanelOut) {
@@ -32,7 +43,6 @@ impl DrawingEditor {
         }
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "the pointer's one state machine")]
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, rect: Rect, out: &mut PanelOut) {
         let resp = ui.interact(rect, Id::unique(("quire-drawing-canvas", self.uid)), Sense::click_and_drag());
         if !self.fitted {
@@ -46,24 +56,12 @@ impl DrawingEditor {
         });
         painter.rect_filled(rect, radius::SQUARE, bg);
         let view = self.view(rect);
-        if self.grid && f64::from(self.zoom) * GRID >= 6.0 {
-            let vis = view.visible();
-            let line = Color32::from_black_alpha(18);
-            let step = GRID as f32;
-            let (gx0, gx1) = ((vis.min.x / step).floor() as i64, (vis.max.x / step).ceil() as i64);
-            for gx in gx0..=gx1 {
-                let sx = view.to_screen((gx as f64 * GRID, 0.0)).x;
-                painter.line_segment([Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())], Stroke::new(stroke::HAIRLINE, line));
-            }
-            let (gy0, gy1) = ((vis.min.y / step).floor() as i64, (vis.max.y / step).ceil() as i64);
-            for gy in gy0..=gy1 {
-                let sy = view.to_screen((0.0, gy as f64 * GRID)).y;
-                painter.line_segment([Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)], Stroke::new(stroke::HAIRLINE, line));
-            }
+        if self.grid {
+            self.paint_grid(&painter, view);
         }
 
-        let rest = self.zoomed_at.is_none_or(|t| t.elapsed() >= ZOOM_REST);
-        if rest {
+        let zoom_is_at_rest = self.zoomed_at.is_none_or(|t| t.elapsed() >= ZOOM_REST);
+        if zoom_is_at_rest {
             self.zoomed_at = None;
         } else {
             ctx.request_repaint_after(ZOOM_REST);
@@ -76,7 +74,8 @@ impl DrawingEditor {
         if let Some(d) = &self.d {
             let (images, path) = (&mut self.images, &self.path);
             let mut tex = |id: &str| Self::texture(images, ws, path, d, &ctx, id);
-            self.drawn = paint::draw(&painter, &d.state.elements, &mut self.cache, view, rest, &mut tex, &faded, skip.as_deref());
+            self.drawn =
+                paint::draw(&painter, &d.state.elements, &mut self.cache, view, zoom_is_at_rest, &mut tex, &faded, skip.as_deref());
             let ids: HashSet<&str> = d.state.elements.iter().filter_map(|e| e.str("id")).collect();
             self.cache.retain(&ids);
         } else {
@@ -85,64 +84,8 @@ impl DrawingEditor {
             return;
         }
 
-        let accent = Color32::from_rgb(105, 101, 219);
-        let mut badges: Vec<(Rect, String)> = Vec::new();
-        if let Some(d) = &self.d {
-            for e in drawing::live(&d.state.elements) {
-                let Some(l) = e.str("link").filter(|l| !l.trim().is_empty()) else { continue };
-                if e.str("type") == Some("text") && e.str("containerId").is_some_and(|c| !c.is_empty()) {
-                    continue;
-                }
-                let (x, y, w, _) = drawing::aabb(e);
-                let p = view.to_screen((x + w, y));
-                let r = Rect::from_center_size(p + Vec2::new(10.0, -10.0), Vec2::splat(18.0));
-                if r.intersects(rect) {
-                    painter.rect_filled(r, radius::CHIP, pal.raised);
-                    painter.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
-                    painter.text(r.center(), Align2::CENTER_CENTER, "↗", FontId::proportional(font::SMALL), accent);
-                    badges.push((r, l.to_string()));
-                }
-            }
-            for id in &self.sel {
-                let Some(e) = d.get(id) else { continue };
-                let (x, y, w, h) = drawing::bbox(e);
-                let a = e.num("angle").unwrap_or(0.0);
-                let c = (x + w / 2.0, y + h / 2.0);
-                let pad = f64::from(4.0 / self.zoom);
-                let corners = [(x - pad, y - pad), (x + w + pad, y - pad), (x + w + pad, y + h + pad), (x - pad, y + h + pad)].map(|p| {
-                    let (s, co) = a.sin_cos();
-                    let (dx, dy) = (p.0 - c.0, p.1 - c.1);
-                    view.to_screen((c.0 + dx * co - dy * s, c.1 + dx * s + dy * co))
-                });
-                let col = if e.bool("locked") == Some(true) { pal.muted } else { accent };
-                for i in 0..4 {
-                    painter.extend(egui::Shape::dashed_line(
-                        &[corners[i], corners[(i + 1) % 4]],
-                        Stroke::new(stroke::HAIRLINE, col),
-                        4.0,
-                        3.0,
-                    ));
-                }
-            }
-        }
-        if let Some((hs, rot)) = self.handles(view) {
-            for h in &hs {
-                let r = Rect::from_center_size(*h, Vec2::splat(8.0));
-                painter.rect_filled(r, radius::MARK, Color32::WHITE);
-                painter.rect_stroke(r, radius::MARK, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
-            }
-            painter.circle(rot, 4.5, Color32::WHITE, Stroke::new(stroke::HAIRLINE, accent));
-        }
-        if let Some((_, ends)) = self.end_points(view) {
-            for p in ends {
-                painter.circle(p, 5.0, Color32::WHITE, Stroke::new(stroke::REGULAR, accent));
-            }
-        }
-        if let Some(Drag::Marquee { start, now, .. }) = &self.drag {
-            let r = Rect::from_two_pos(view.to_screen(*start), view.to_screen(*now));
-            painter.rect_filled(r, radius::SQUARE, accent.gamma_multiply(0.08));
-            painter.rect_stroke(r, radius::SQUARE, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
-        }
+        let badges = self.paint_link_badges(&painter, view, pal);
+        self.paint_selection(&painter, view, pal);
 
         let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
         let (scroll, zoom_delta, mods, space) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.key_down(Key::Space)));
@@ -160,22 +103,22 @@ impl DrawingEditor {
         if resp.drag_started() {
             self.finish_typing();
             resp.request_focus();
-            let sp = ui.input(|i| i.pointer.press_origin()).or(pointer).unwrap_or_default();
-            let p = self.view(rect).to_scene(sp);
+            let pressed_at = ui.input(|i| i.pointer.press_origin()).or(pointer).unwrap_or_default();
+            let p = self.view(rect).to_scene(pressed_at);
             if self.tool == Tool::Hand || space || middle {
                 self.drag = Some(Drag::Pan);
             } else if self.tool == Tool::Eraser {
                 self.drag = Some(Drag::Erase { hits: self.hit(p).into_iter().collect() });
             } else if self.tool == Tool::Select {
-                self.start_select_drag(view, sp, p, mods.shift, mods.alt);
-            } else if let Some(kind) = self.tool.kind() {
+                self.start_select_drag(view, pressed_at, p, mods.shift, mods.alt);
+            } else if let Some(kind) = self.tool.element_type() {
                 self.start_create(kind, p);
             }
         }
-        if let (Some(drag), Some(p), Some(sp)) = (self.drag.clone(), scene_at, pointer)
+        if let (Some(drag), Some(p)) = (self.drag.clone(), scene_at)
             && (resp.dragged() || middle)
         {
-            self.continue_drag(drag, p, sp, mods.shift, rect);
+            self.continue_drag(drag, p, ui.input(|i| i.pointer.delta()), mods.shift);
         }
         if resp.drag_stopped() || (self.drag.is_some() && !ui.input(|i| i.pointer.any_down())) {
             self.end_drag(scene_at.unwrap_or_default());
@@ -185,7 +128,7 @@ impl DrawingEditor {
             self.finish_typing();
             let sp = pointer.unwrap_or_default();
             let p = scene_at.unwrap_or_default();
-            if let Some((_, link)) = badges.iter().find(|(r, _)| r.contains(sp)) {
+            if let Some(LinkBadge { link, .. }) = badges.iter().find(|b| b.rect.contains(sp)) {
                 Self::open_link(ws, &ctx, link, out);
             } else if mods.command
                 && let Some(link) = self.hit(p).and_then(|id| self.d.as_ref()?.get(&id)?.str("link").map(str::to_string))
@@ -201,31 +144,7 @@ impl DrawingEditor {
         }
 
         if let Some(sp) = pointer.filter(|_| resp.hovered()) {
-            let icon = match (&self.drag, self.tool) {
-                (Some(Drag::Pan), _) => CursorIcon::Grabbing,
-                (_, Tool::Hand) => CursorIcon::Grab,
-                (_, Tool::Select) => {
-                    if badges.iter().any(|(r, _)| r.contains(sp)) {
-                        CursorIcon::PointingHand
-                    } else if let Some((hs, rot)) = self.handles(view)
-                        && let Some(i) = hs.iter().position(|h| h.distance(sp) < 7.0).or_else(|| (rot.distance(sp) < 7.0).then_some(8))
-                    {
-                        if i == 8 {
-                            CursorIcon::Alias
-                        } else {
-                            [CursorIcon::ResizeNwSe, CursorIcon::ResizeVertical, CursorIcon::ResizeNeSw, CursorIcon::ResizeHorizontal]
-                                [i % 4]
-                        }
-                    } else if scene_at.and_then(|p| self.hit(p)).is_some() {
-                        CursorIcon::Move
-                    } else {
-                        CursorIcon::Default
-                    }
-                }
-                (_, Tool::Text) => CursorIcon::Text,
-                _ => CursorIcon::Crosshair,
-            };
-            ui.ctx().set_cursor_icon(icon);
+            ui.ctx().set_cursor_icon(self.cursor_at(view, sp, scene_at, &badges));
         }
 
         let focused = resp.has_focus() || (ui.memory(|m| m.focused().is_none()) && resp.hovered());
@@ -240,6 +159,115 @@ impl DrawingEditor {
             self.keys(ui, rect, scene_at);
         }
         self.typing_ui(ui, self.view(rect), pal);
+    }
+
+    fn paint_grid(&self, painter: &egui::Painter, view: View) {
+        if f64::from(self.zoom) * GRID < CLOSEST_GRID_LINES {
+            return;
+        }
+        let rect = view.rect;
+        let vis = view.visible();
+        let line = Color32::from_black_alpha(18);
+        let step = GRID as f32;
+        let (gx0, gx1) = ((vis.min.x / step).floor() as i64, (vis.max.x / step).ceil() as i64);
+        for gx in gx0..=gx1 {
+            let sx = view.to_screen((gx as f64 * GRID, 0.0)).x;
+            painter.line_segment([Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())], Stroke::new(stroke::HAIRLINE, line));
+        }
+        let (gy0, gy1) = ((vis.min.y / step).floor() as i64, (vis.max.y / step).ceil() as i64);
+        for gy in gy0..=gy1 {
+            let sy = view.to_screen((0.0, gy as f64 * GRID)).y;
+            painter.line_segment([Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)], Stroke::new(stroke::HAIRLINE, line));
+        }
+    }
+
+    fn paint_link_badges(&self, painter: &egui::Painter, view: View, pal: &Palette) -> Vec<LinkBadge> {
+        let mut badges: Vec<LinkBadge> = Vec::new();
+        if let Some(d) = &self.d {
+            for e in drawing::live(&d.state.elements) {
+                let Some(l) = e.str("link").filter(|l| !l.trim().is_empty()) else { continue };
+                if e.str("type") == Some("text") && e.str("containerId").is_some_and(|c| !c.is_empty()) {
+                    continue;
+                }
+                let (x, y, w, _) = drawing::aabb(e);
+                let p = view.to_screen((x + w, y));
+                let r = Rect::from_center_size(p + Vec2::new(10.0, -10.0), Vec2::splat(18.0));
+                if r.intersects(view.rect) {
+                    painter.rect_filled(r, radius::CHIP, pal.raised);
+                    painter.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, ACCENT), StrokeKind::Inside);
+                    painter.text(r.center(), Align2::CENTER_CENTER, "↗", FontId::proportional(font::SMALL), ACCENT);
+                    badges.push(LinkBadge { rect: r, link: l.to_string() });
+                }
+            }
+        }
+        badges
+    }
+
+    fn paint_selection(&self, painter: &egui::Painter, view: View, pal: &Palette) {
+        if let Some(d) = &self.d {
+            for id in &self.sel {
+                let Some(e) = d.get(id) else { continue };
+                let (x, y, w, h) = drawing::bbox(e);
+                let a = e.num("angle").unwrap_or(0.0);
+                let c = (x + w / 2.0, y + h / 2.0);
+                let pad = f64::from(4.0 / self.zoom);
+                let corners = [(x - pad, y - pad), (x + w + pad, y - pad), (x + w + pad, y + h + pad), (x - pad, y + h + pad)]
+                    .map(|corner| view.to_screen(rotate_around(corner, c, a)));
+                let col = if e.bool("locked") == Some(true) { pal.muted } else { ACCENT };
+                for i in 0..4 {
+                    painter.extend(egui::Shape::dashed_line(
+                        &[corners[i], corners[(i + 1) % 4]],
+                        Stroke::new(stroke::HAIRLINE, col),
+                        4.0,
+                        3.0,
+                    ));
+                }
+            }
+        }
+        if let Some(Handles { resize, rotation }) = self.handles(view) {
+            for h in &resize {
+                let r = Rect::from_center_size(*h, Vec2::splat(8.0));
+                painter.rect_filled(r, radius::MARK, Color32::WHITE);
+                painter.rect_stroke(r, radius::MARK, Stroke::new(stroke::HAIRLINE, ACCENT), StrokeKind::Inside);
+            }
+            painter.circle(rotation, 4.5, Color32::WHITE, Stroke::new(stroke::HAIRLINE, ACCENT));
+        }
+        if let Some((_, ends)) = self.end_points(view) {
+            for p in ends {
+                painter.circle(p, 5.0, Color32::WHITE, Stroke::new(stroke::REGULAR, ACCENT));
+            }
+        }
+        if let Some(Drag::Marquee { start, now, .. }) = &self.drag {
+            let r = Rect::from_two_pos(view.to_screen(*start), view.to_screen(*now));
+            painter.rect_filled(r, radius::SQUARE, ACCENT.gamma_multiply(0.08));
+            painter.rect_stroke(r, radius::SQUARE, Stroke::new(stroke::HAIRLINE, ACCENT), StrokeKind::Inside);
+        }
+    }
+
+    fn cursor_at(&self, view: View, sp: Pos2, scene_at: Option<(f64, f64)>, badges: &[LinkBadge]) -> CursorIcon {
+        match (&self.drag, self.tool) {
+            (Some(Drag::Pan), _) => CursorIcon::Grabbing,
+            (_, Tool::Hand) => CursorIcon::Grab,
+            (_, Tool::Select) => {
+                if badges.iter().any(|b| b.rect.contains(sp)) {
+                    CursorIcon::PointingHand
+                } else if let Some(handle) = self.handles(view).and_then(|h| h.at(sp, 7.0)) {
+                    match handle {
+                        Handle::Rotation => CursorIcon::Alias,
+                        Handle::Resize(i) => {
+                            [CursorIcon::ResizeNwSe, CursorIcon::ResizeVertical, CursorIcon::ResizeNeSw, CursorIcon::ResizeHorizontal]
+                                [i % 4]
+                        }
+                    }
+                } else if scene_at.and_then(|p| self.hit(p)).is_some() {
+                    CursorIcon::Move
+                } else {
+                    CursorIcon::Default
+                }
+            }
+            (_, Tool::Text) => CursorIcon::Text,
+            _ => CursorIcon::Crosshair,
+        }
     }
 
     pub(super) fn click(&mut self, p: (f64, f64), shift: bool) {
@@ -305,8 +333,9 @@ impl DrawingEditor {
                     let cmd = m.command;
                     match key {
                         Key::Delete | Key::Backspace => self.delete_sel(),
-                        Key::Z if cmd => self.undo(m.shift),
-                        Key::Y if cmd => self.undo(true),
+                        Key::Z if cmd && m.shift => self.redo(),
+                        Key::Z if cmd => self.undo(),
+                        Key::Y if cmd => self.redo(),
                         Key::A if cmd => self.select_all(),
                         Key::D if cmd => self.duplicate(),
                         Key::L if cmd && m.shift => self.toggle_lock(),

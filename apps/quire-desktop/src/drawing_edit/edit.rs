@@ -22,10 +22,20 @@ impl DrawingEditor {
         self.last_edit = Instant::now();
     }
 
-    pub(super) fn undo(&mut self, redo: bool) {
-        let Some(d) = &mut self.d else { return };
-        let done = if redo { self.hist.redo(&mut d.state) } else { self.hist.undo(&mut d.state) };
-        if done {
+    pub(super) fn undo(&mut self) {
+        if self.d.as_mut().is_some_and(|d| self.hist.undo(&mut d.state)) {
+            self.after_history_step();
+        }
+    }
+
+    pub(super) fn redo(&mut self) {
+        if self.d.as_mut().is_some_and(|d| self.hist.redo(&mut d.state)) {
+            self.after_history_step();
+        }
+    }
+
+    fn after_history_step(&mut self) {
+        if let Some(d) = &self.d {
             let live: HashSet<&str> = drawing::live(&d.state.elements).filter_map(|e| e.str("id")).collect();
             self.sel.retain(|s| live.contains(s.as_str()));
             self.typing = None;

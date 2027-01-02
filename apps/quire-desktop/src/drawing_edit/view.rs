@@ -6,8 +6,32 @@ use std::time::Instant;
 use egui::{Pos2, Rect, Vec2};
 use quire_canvas::drawing;
 
+use super::drag::rotate_around;
 use super::paint::View;
 use super::{DrawingEditor, GRID, MAX_ZOOM, MIN_ZOOM};
+
+const HIT_REACH: f32 = 6.0;
+const BINDING_REACH: f32 = 8.0;
+const ROTATION_HANDLE_DISTANCE: f32 = 24.0;
+const FIT_MARGIN: f32 = 60.0;
+
+#[derive(Clone, Copy)]
+pub(super) enum Handle {
+    Resize(usize),
+    Rotation,
+}
+
+pub(super) struct Handles {
+    pub(super) resize: [Pos2; 8],
+    pub(super) rotation: Pos2,
+}
+
+impl Handles {
+    pub(super) fn at(&self, p: Pos2, reach: f32) -> Option<Handle> {
+        let resize = self.resize.iter().position(|h| h.distance(p) < reach).map(Handle::Resize);
+        resize.or_else(|| (self.rotation.distance(p) < reach).then_some(Handle::Rotation))
+    }
+}
 
 impl DrawingEditor {
     pub(super) fn view(&self, rect: Rect) -> View {
@@ -17,9 +41,9 @@ impl DrawingEditor {
     pub(super) fn fit(&mut self, rect: Rect) {
         let b = self.d.as_ref().and_then(|d| drawing::union_box(drawing::live(&d.state.elements)));
         let (x, y, w, h) = b.unwrap_or((-300.0, -200.0, 600.0, 400.0));
-        let (w, h) = (w.max(1.0) as f32 + 120.0, h.max(1.0) as f32 + 120.0);
+        let (w, h) = (w.max(1.0) as f32 + 2.0 * FIT_MARGIN, h.max(1.0) as f32 + 2.0 * FIT_MARGIN);
         self.zoom = (rect.width() / w).min(rect.height() / h).clamp(MIN_ZOOM, 1.0);
-        let c = Vec2::new(x as f32 + (w - 120.0) / 2.0, y as f32 + (h - 120.0) / 2.0);
+        let c = Vec2::new(x as f32 + w / 2.0 - FIT_MARGIN, y as f32 + h / 2.0 - FIT_MARGIN);
         self.offset = c - rect.size() / 2.0 / self.zoom;
         self.fitted = true;
         self.zoomed_at = Some(Instant::now());
@@ -39,7 +63,7 @@ impl DrawingEditor {
 
     pub(super) fn hit(&self, p: (f64, f64)) -> Option<String> {
         let d = self.d.as_ref()?;
-        let tol = f64::from(6.0 / self.zoom);
+        let tol = f64::from(HIT_REACH / self.zoom);
         d.state
             .elements
             .iter()
@@ -54,24 +78,21 @@ impl DrawingEditor {
         self.d.as_ref().map_or_else(|| vec![id.to_string()], |d| d.group_of(id))
     }
 
-    pub(super) fn handles(&self, view: View) -> Option<(Vec<Pos2>, Pos2)> {
+    pub(super) fn handles(&self, view: View) -> Option<Handles> {
         let [id] = self.sel.as_slice() else { return None };
         let e = self.d.as_ref()?.get(id)?;
         if e.bool("locked") == Some(true) {
             return None;
         }
         let kind = e.str("type").unwrap_or_default();
-        if matches!(kind, "arrow" | "line") && drawing::points(e).len() == 2 {
+        let has_end_points_instead = matches!(kind, "arrow" | "line") && drawing::points(e).len() == 2;
+        if has_end_points_instead {
             return None;
         }
         let (x, y, w, h) = drawing::bbox(e);
         let a = e.num("angle").unwrap_or(0.0);
         let c = (x + w / 2.0, y + h / 2.0);
-        let rot = |p: (f64, f64)| {
-            let (s, co) = a.sin_cos();
-            let (dx, dy) = (p.0 - c.0, p.1 - c.1);
-            view.to_screen((c.0 + dx * co - dy * s, c.1 + dx * s + dy * co))
-        };
+        let rot = |p: (f64, f64)| view.to_screen(rotate_around(p, c, a));
         let pts = [
             (x, y),
             (x + w / 2.0, y),
@@ -82,9 +103,8 @@ impl DrawingEditor {
             (x, y + h),
             (x, y + h / 2.0),
         ];
-        let hs: Vec<Pos2> = pts.iter().map(|p| rot(*p)).collect();
-        let up = f64::from(24.0 / view.zoom);
-        Some((hs, rot((x + w / 2.0, y - up))))
+        let up = f64::from(ROTATION_HANDLE_DISTANCE / view.zoom);
+        Some(Handles { resize: pts.map(rot), rotation: rot((x + w / 2.0, y - up)) })
     }
 
     pub(super) fn end_points(&self, view: View) -> Option<(String, [Pos2; 2])> {
@@ -101,7 +121,7 @@ impl DrawingEditor {
 
     pub(super) fn bind_target(&self, p: (f64, f64), except: &str) -> Option<String> {
         let d = self.d.as_ref()?;
-        let tol = f64::from(8.0 / self.zoom);
+        let tol = f64::from(BINDING_REACH / self.zoom);
         d.state
             .elements
             .iter()

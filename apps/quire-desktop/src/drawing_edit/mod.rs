@@ -68,16 +68,34 @@ impl Elsewhere {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    Mine,
+    Theirs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnConflict {
+    Ask,
+    KeepACopy,
+}
+
 #[derive(Debug, Clone)]
 struct Typing {
     id: String,
     buf: String,
-    fresh: bool,
+    is_new_element: bool,
     focused: bool,
 }
 
 thread_local! {
     static AS_MARKDOWN: std::cell::RefCell<HashSet<NotePath>> = std::cell::RefCell::new(HashSet::new());
+}
+
+struct LinkDraft {
+    element: String,
+    saved: String,
+    typed: String,
 }
 
 pub(crate) struct DrawingEditor {
@@ -108,7 +126,7 @@ pub(crate) struct DrawingEditor {
     images: HashMap<String, Option<TextureHandle>>,
     panel: bool,
     picker: Option<String>,
-    link_buf: Option<(String, String, String)>,
+    link_draft: Option<LinkDraft>,
     vault: Option<Vault>,
     ctx: Option<egui::Context>,
     locked_folder: bool,
@@ -152,7 +170,7 @@ impl DrawingEditor {
             images: HashMap::new(),
             panel: true,
             picker: None,
-            link_buf: None,
+            link_draft: None,
             vault: None,
             ctx: None,
             locked_folder: false,
@@ -169,10 +187,6 @@ impl DrawingEditor {
             },
         }
     }
-}
-
-thread_local! {
-    static PAN_DELTA: std::cell::Cell<Vec2> = const { std::cell::Cell::new(Vec2::ZERO) };
 }
 
 impl Surface for DrawingEditor {
@@ -231,7 +245,6 @@ impl Surface for DrawingEditor {
         if let Some(n) = self.notice.take() {
             ws.notify(NoticeLevel::Info, n);
         }
-        PAN_DELTA.with(|c| c.set(ui.input(|i| i.pointer.delta())));
         self.toolbar(ui, ws, pal, &mut out);
         self.conflict_bar(ui, ws, pal);
         let avail = ui.available_rect_before_wrap();
@@ -291,7 +304,7 @@ impl Surface for DrawingEditor {
         if self.loaded {
             self.drag = None;
             self.finish_typing();
-            self.save_as(ws, false);
+            self.save_as(ws, OnConflict::KeepACopy);
             if self.dirty && self.conflict.is_some() {
                 self.keep_edits_in_copy(ws);
             }

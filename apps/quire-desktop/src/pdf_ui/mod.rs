@@ -23,7 +23,7 @@ use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
 
-const TEXTURES: usize = 12;
+const PAGE_IMAGES_KEPT: usize = 12;
 #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
 const GAP: f32 = 16.0;
 
@@ -139,7 +139,36 @@ fn crop(doc: &PdfDoc, page: usize, q: Quad) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-type AreaDrag = (usize, (f32, f32), (f32, f32));
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
+struct AreaDrag {
+    page: usize,
+    from: (f32, f32),
+    to: (f32, f32),
+}
+
+#[cfg(feature = "typeset")]
+impl AreaDrag {
+    fn quad(&self) -> Quad {
+        let (a, b) = (self.from, self.to);
+        [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
+struct TextSelection {
+    page: usize,
+    anchor_char: usize,
+    head_char: usize,
+}
+
+impl TextSelection {
+    #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
+    fn chars(&self) -> std::ops::Range<usize> {
+        self.anchor_char.min(self.head_char)..self.anchor_char.max(self.head_char) + 1
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -175,13 +204,13 @@ pub(crate) struct PdfSurface {
     text_pending: HashSet<usize>,
     all_text: Option<Vec<PageText>>,
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
-    selection: Option<(usize, usize, usize)>,
+    selection: Option<TextSelection>,
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     selecting: bool,
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     area: Option<AreaDrag>,
     find_query: String,
-    find_focus: u8,
+    frames_to_focus_find: u8,
     hits: Vec<(usize, Vec<Quad>)>,
     hit: usize,
     found_for: String,
@@ -222,7 +251,7 @@ impl PdfSurface {
             selecting: false,
             area: None,
             find_query: String::new(),
-            find_focus: 0,
+            frames_to_focus_find: 0,
             hits: Vec::new(),
             hit: 0,
             found_for: String::new(),
@@ -290,7 +319,7 @@ impl PdfSurface {
                             self.lru.retain(|(p, _)| *p != page);
                             self.textures.insert((page, key), t);
                             self.lru.push_back((page, key));
-                            while self.lru.len() > TEXTURES {
+                            while self.lru.len() > PAGE_IMAGES_KEPT {
                                 if let Some(old) = self.lru.pop_front() {
                                     self.textures.remove(&old);
                                 }
@@ -389,9 +418,10 @@ impl PdfSurface {
 
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     fn selected_text(&self) -> Option<(usize, std::ops::Range<usize>, String)> {
-        let (page, a, h) = self.selection?;
+        let selection = self.selection?;
+        let page = selection.page;
         let (t, _) = self.texts.get(&page)?;
-        let (s, e) = (a.min(h), a.max(h) + 1);
+        let std::ops::Range { start: s, end: e } = selection.chars();
         let chars: Vec<char> = t.text().chars().collect();
         let e = e.min(chars.len());
         (s < e).then(|| (page, s..e, chars[s..e].iter().collect()))
@@ -460,9 +490,9 @@ impl PdfSurface {
                 ui.separator();
             }
             let r = ui.add(egui::TextEdit::singleline(&mut self.find_query).hint_text("Find in PDF (Ctrl+F)").desired_width(150.0));
-            if self.find_focus > 0 {
+            if self.frames_to_focus_find > 0 {
                 r.request_focus();
-                self.find_focus -= 1;
+                self.frames_to_focus_find -= 1;
                 ui.ctx().request_repaint();
             }
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -764,25 +794,24 @@ impl PdfSurface {
                         }
                     }
                 }
-                if let Some((sp, a, b)) = self.selection
-                    && sp == i
+                if let Some(selection) = self.selection
+                    && selection.page == i
                     && let Some((t, _)) = self.texts.get(&i)
                 {
-                    for q in t.quads(a.min(b)..a.max(b) + 1) {
+                    for q in t.quads(selection.chars()) {
                         painter.rect_filled(to_screen(q), radius::MARK, pal.selection.gamma_multiply(0.7));
                     }
                 }
                 if let (Some(p), Some((_, links))) = (pointer, self.texts.get(&i))
                     && r.contains(p)
+                    && let Some(topmost) = links.iter().rev().find(|l| to_screen(l.quad).contains(p))
                 {
-                    if let Some(l) = links.iter().rev().find(|l| to_screen(l.quad).contains(p)) {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        let tip = match &l.target {
-                            LinkTarget::Uri(u) => u.clone(),
-                            LinkTarget::Page(n) => format!("Go to page {}", n + 1),
-                        };
-                        let _ = resp.clone().on_hover_text_at_pointer(tip);
-                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let tip = match &topmost.target {
+                        LinkTarget::Uri(u) => u.clone(),
+                        LinkTarget::Page(n) => format!("Go to page {}", n + 1),
+                    };
+                    let _ = resp.clone().on_hover_text_at_pointer(tip);
                 }
                 if let Some(p) = resp.interact_pointer_pos().filter(|p| r.contains(*p)) {
                     let pdf = {
@@ -797,24 +826,22 @@ impl PdfSurface {
                         match self.tool {
                             Tool::Text => {
                                 if let Some(c) = self.texts.get(&i).and_then(|(t, _)| char_at(t, start)) {
-                                    self.selection = Some((i, c, c));
+                                    self.selection = Some(TextSelection { page: i, anchor_char: c, head_char: c });
                                     self.selecting = true;
                                 }
                             }
-                            Tool::Area => self.area = Some((i, start, pdf)),
+                            Tool::Area => self.area = Some(AreaDrag { page: i, from: start, to: pdf }),
                         }
                     }
                     if resp.dragged() {
-                        if let (Some((sp, a, _)), true) = (self.selection, self.selecting)
-                            && sp == i
+                        if self.selecting
+                            && let Some(selection) = self.selection.filter(|s| s.page == i)
                             && let Some(c) = self.texts.get(&i).and_then(|(t, _)| char_at(t, pdf))
                         {
-                            self.selection = Some((i, a, c));
+                            self.selection = Some(TextSelection { head_char: c, ..selection });
                         }
-                        if let Some((ap, a, _)) = self.area
-                            && ap == i
-                        {
-                            self.area = Some((i, a, pdf));
+                        if let Some(area) = self.area.as_mut().filter(|a| a.page == i) {
+                            area.to = pdf;
                         }
                     }
                     if resp.clicked() {
@@ -836,19 +863,21 @@ impl PdfSurface {
                         }
                     }
                 }
-                if let Some((ap, a, b)) = self.area
-                    && ap == i
-                {
-                    let q = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
-                    painter.rect_stroke(to_screen(q), radius::MARK, Stroke::new(stroke::REGULAR, pal.accent), egui::StrokeKind::Outside);
+                if let Some(area) = self.area.filter(|a| a.page == i) {
+                    painter.rect_stroke(
+                        to_screen(area.quad()),
+                        radius::MARK,
+                        Stroke::new(stroke::REGULAR, pal.accent),
+                        egui::StrokeKind::Outside,
+                    );
                 }
             }
             if resp.drag_stopped() {
                 self.selecting = false;
-                if let Some((p, a, b)) = self.area.take() {
-                    let q = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
-                    if q[2] - q[0] > 4.0 && q[3] - q[1] > 4.0 {
-                        self.send(Req::Crop { page: p, rect: q });
+                if let Some(area) = self.area.take() {
+                    let q = area.quad();
+                    if q[2] - q[0] > SMALLEST_AREA_SIDE && q[3] - q[1] > SMALLEST_AREA_SIDE {
+                        self.send(Req::Crop { page: area.page, rect: q });
                     }
                 }
             }
@@ -946,6 +975,13 @@ impl PdfSurface {
 }
 
 #[cfg(feature = "typeset")]
+const OTHER_LINE_PENALTY: f32 = 4.0;
+#[cfg(feature = "typeset")]
+const CHAR_REACH: f32 = 60.0;
+#[cfg(feature = "typeset")]
+const SMALLEST_AREA_SIDE: f32 = 4.0;
+
+#[cfg(feature = "typeset")]
 fn char_at(t: &PageText, p: (f32, f32)) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for (i, (c, q)) in t.chars.iter().enumerate() {
@@ -966,12 +1002,12 @@ fn char_at(t: &PageText, p: (f32, f32)) -> Option<usize> {
         } else {
             0.0
         };
-        let d = dx + dy * 4.0;
+        let d = dx + dy * OTHER_LINE_PENALTY;
         if best.is_none_or(|(b, _)| d < b) {
             best = Some((d, i));
         }
     }
-    best.filter(|(d, _)| *d < 60.0).map(|(_, i)| i)
+    best.filter(|(d, _)| *d < CHAR_REACH).map(|(_, i)| i)
 }
 
 impl Surface for PdfSurface {
@@ -988,7 +1024,7 @@ impl Surface for PdfSurface {
         self.take_jump(ws);
         if ws.find.open {
             ws.find.open = false;
-            self.find_focus = 2;
+            self.frames_to_focus_find = 2;
         }
         let mut out = PanelOut::default();
         egui::Frame::NONE.fill(pal.panel).inner_margin(inset::TOOLBAR).show(ui, |ui| {
@@ -1071,7 +1107,7 @@ mod tests {
         assert_eq!(s.hits.len(), 2, "on both pages");
         #[cfg(feature = "typeset")]
         {
-            s.selection = Some((0, 0, 8));
+            s.selection = Some(TextSelection { page: 0, anchor_char: 0, head_char: 8 });
             s.make_highlight(&mut ws, true);
             let hl = pdf_state::highlights(&ws, &path);
             assert_eq!(hl.len(), 1);
