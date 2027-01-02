@@ -1,33 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Load a folder or archive into memory as relative path → bytes.
-//!
-//! Exports are untrusted input. Loading never writes anything, and refuses or
-//! skips what could do harm later: paths that leave the export (`../x`,
-//! `/etc/x`, `C:\x`), names a file system can't hold, links, files and
-//! archives past the [`Limits`], very deep folders and archives that expand
-//! far beyond their size. A skipped file is named in [`Tree::warnings`]; too
-//! many files or too much data stops the load with an error.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
 use std::path::Path;
 
-/// How much of an export is read.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// Files in the export.
     pub max_files: usize,
-    /// Bytes of all files together.
     pub max_total: u64,
-    /// Bytes of any one file; a bigger one is skipped.
     pub max_file: u64,
-    /// Folders below the root.
     pub max_depth: usize,
-    /// Longest file or folder name, in bytes.
     pub max_name: usize,
-    /// A file this many times larger than its compressed size, and over
-    /// [`Limits::ratio_floor`] bytes, is an archive bomb and is skipped.
     pub max_ratio: u64,
     pub ratio_floor: u64,
 }
@@ -46,7 +30,6 @@ impl Default for Limits {
     }
 }
 
-/// When a source file was made and last changed (unix seconds).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stamp {
     pub created: Option<i64>,
@@ -66,13 +49,10 @@ fn is_junk(p: &str) -> bool {
         || p.ends_with("Thumbs.db")
 }
 
-/// A relative path made of plain names, or why it isn't
-/// ([`quire_base::path::clean_import_entry`] with these limits).
 pub(crate) fn clean_path(raw: &str, limits: &Limits) -> Result<String, &'static str> {
     quire_base::path::clean_import_entry(raw, limits.max_name, limits.max_depth)
 }
 
-/// Unix seconds of a zip entry's time (the zip format has no zone: read as UTC).
 fn zip_time(t: Option<zip::DateTime>) -> Option<i64> {
     let t = t?;
     let n = |v: u8| i8::try_from(v).ok();
@@ -89,7 +69,6 @@ fn system_time(t: std::io::Result<std::time::SystemTime>) -> Option<i64> {
     })
 }
 
-/// Read at most `max` bytes; `None` if there is more.
 fn read_capped(r: &mut dyn Read, max: u64) -> Result<Option<Vec<u8>>, String> {
     let mut buf = Vec::new();
     r.take(max + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
@@ -130,7 +109,6 @@ impl Tree {
                 t.insert(name, bytes, limits)?;
             }
         }
-        // Notion and Bear sometimes nest archives; unpack one level.
         let nested: Vec<String> = t.files.keys().filter(|k| k.to_ascii_lowercase().ends_with(".zip")).cloned().collect();
         for k in nested {
             if let Some(bytes) = t.files.remove(&k) {
@@ -142,7 +120,6 @@ impl Tree {
                 }
             }
         }
-        // Strip a single wrapping folder (common in zips): "Export/x.md" → "x.md".
         let tops: std::collections::BTreeSet<&str> = t.files.keys().map(|k| k.split('/').next().unwrap_or("")).collect();
         if tops.len() == 1 && t.files.keys().all(|k| k.contains('/')) {
             let top = format!("{}/", tops.iter().next().expect("one"));
@@ -161,7 +138,6 @@ impl Tree {
         }
     }
 
-    /// Keep a file, within the limits.
     fn insert(&mut self, name: String, bytes: Vec<u8>, limits: &Limits) -> Result<(), String> {
         if self.files.len() >= limits.max_files {
             return Err(format!("the export has more than {} files; Quire reads at most that many at once", limits.max_files));
@@ -187,7 +163,6 @@ impl Tree {
             if is_junk(&rel) {
                 continue;
             }
-            // Links are never followed: they could point anywhere on this computer.
             let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
             if meta.file_type().is_symlink() {
                 self.warnings.push(format!("{rel}: a link; skipped"));
@@ -267,7 +242,6 @@ impl Tree {
                     continue;
                 }
             };
-            // Judge by the sizes the archive claims, then by what is actually read.
             let (size, packed) = (f.size(), f.compressed_size().max(1));
             if size > limits.max_file {
                 self.warnings.push(format!("{name}: {} MB, over the {} MB limit for one file; skipped", size >> 20, limits.max_file >> 20));
@@ -288,7 +262,6 @@ impl Tree {
         Ok(())
     }
 
-    /// A tar archive (a Joplin `.jex`). Only plain files are read.
     fn add_tar<R: Read>(&mut self, mut r: R, limits: &Limits) -> Result<(), String> {
         let mut long_name: Option<String> = None;
         let mut pax_path: Option<String> = None;
@@ -317,7 +290,6 @@ impl Tree {
             let skip = |r: &mut R, n: u64| std::io::copy(&mut r.by_ref().take(n), &mut std::io::sink()).map_err(|e| e.to_string());
             match kind {
                 b'x' | b'L' => {
-                    // Extended headers are small; anything big is not one.
                     if size > 1 << 20 {
                         skip(&mut r, padded)?;
                         continue;
@@ -334,7 +306,6 @@ impl Tree {
                 }
                 b'0' | 0 => {}
                 _ => {
-                    // Folders, links, devices, global headers: no data we want.
                     skip(&mut r, padded)?;
                     long_name = None;
                     pax_path = None;
@@ -396,9 +367,6 @@ impl Tree {
         self.files.get(p).map(Vec::as_slice)
     }
 
-    /// A file as text: UTF-8 (with or without a byte order mark), UTF-16
-    /// with one, or Windows-1252 when it isn't valid UTF-8. Line endings
-    /// become `\n` and NUL characters go.
     pub fn text(&self, p: &str) -> Option<String> {
         self.get(p).map(decode)
     }
@@ -407,12 +375,10 @@ impl Tree {
         self.files.iter().map(|(k, v)| (k.as_str(), v.as_slice()))
     }
 
-    /// When a file was made and changed, as far as the export says.
     pub fn stamp(&self, p: &str) -> Stamp {
         self.stamps.get(p).copied().unwrap_or_default()
     }
 
-    /// Files that were skipped, and why.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -423,7 +389,6 @@ impl Tree {
     }
 }
 
-/// Bytes as text, whatever they were written in.
 pub(crate) fn decode(b: &[u8]) -> String {
     let s = if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         String::from_utf8_lossy(rest).into_owned()
@@ -453,7 +418,6 @@ fn parse_octal(b: &[u8]) -> Option<u64> {
     if s.is_empty() { Some(0) } else { u64::from_str_radix(s, 8).ok() }
 }
 
-/// A tar size: octal, or base 256 with the top bit set for big files.
 fn tar_size(b: &[u8]) -> Option<u64> {
     if b[0] & 0x80 != 0 {
         let mut v = u64::from(b[0] & 0x7F);
@@ -465,7 +429,6 @@ fn tar_size(b: &[u8]) -> Option<u64> {
     parse_octal(b)
 }
 
-/// `key` in a pax extended header (`<len> key=value\n` records).
 fn pax_value(data: &[u8], key: &str) -> Option<String> {
     let text = String::from_utf8_lossy(data);
     text.lines().find_map(|l| {

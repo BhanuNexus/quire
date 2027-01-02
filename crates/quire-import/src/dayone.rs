@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Day One: the JSON export (`File → Export → JSON`), a zip with
-//! `Journal.json` and its `photos`, `videos`, `audios` and `pdfs` folders.
-//!
-//! Each entry is a note `Journal/2026-11-01 Title.md` with its date and
-//! time, tags, starred flag, place and weather in front matter. Pictures
-//! and other files are kept and embedded where the entry put them.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -33,8 +27,6 @@ pub(crate) fn detect(tree: &Tree) -> bool {
     !journals(tree).is_empty()
 }
 
-/// Day One escapes punctuation (`1\.`, `Hello\!`); take away the escapes
-/// that can't change what the text means.
 fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
@@ -63,7 +55,6 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// The file for a media item: `photos/<md5>.<type>` and friends.
 fn media_file<'a>(tree: &'a Tree, folder: &str, ids: &[&str]) -> Option<(&'a str, &'a [u8])> {
     tree.iter().find(|(p, _)| {
         let stem = file_name(p).rsplit_once('.').map_or_else(|| file_name(p), |(s, _)| s);
@@ -90,8 +81,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             let text = e.get("text").and_then(Value::as_str).unwrap_or_default();
             let created = e.get("creationDate").and_then(Value::as_str).and_then(parse_time);
             let modified = e.get("modificationDate").and_then(Value::as_str).and_then(parse_time);
-            // Pictures and other media: `![](dayone-moment://ID)` and `dayone-moment:/video/ID`.
-            let mut kept: Vec<(String, String, bool)> = Vec::new(); // (id, stored name, image)
+            let mut kept: Vec<(String, String, bool)> = Vec::new();
             for (key, folder, image) in
                 [("photos", "photos", true), ("videos", "videos", false), ("audios", "audios", false), ("pdfAttachments", "pdfs", false)]
             {
@@ -102,7 +92,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                         missing += 1;
                         continue;
                     };
-                    // One copy per source file, however many entries list it.
                     let stored = copied
                         .entry(src.to_string())
                         .or_insert_with(|| {
@@ -135,7 +124,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                     }
                 }
             }
-            // Media the text doesn't mention still belongs to the entry.
             let mut extra = String::new();
             for (id, name, image) in &kept {
                 if !used.contains(id) {
@@ -250,7 +238,6 @@ mod tests {
         assert!(p.warnings.iter().any(|w| w.contains("weren't in the export")), "{:?}", p.warnings);
     }
 
-    /// A title is the first line of words, not an attachment above it.
     #[test]
     fn a_title_skips_blank_lines_and_attachments() {
         let json = br#"{"metadata":{"version":"1.0"},"entries":[{"uuid":"1","creationDate":"2026-11-03T10:00:00Z",

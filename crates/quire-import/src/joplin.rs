@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Joplin: a JEX archive (`File → Export all → JEX`) or a raw export folder
-//! (`RAW - Joplin Export Directory`).
-//!
-//! Notebooks become folders, tags become tags, pictures and files are kept,
-//! `[text](:/id)` links become wikilinks, to-dos say so in front matter, and
-//! created and updated times are kept. Notes in a conflict, deleted notes
-//! and encrypted ones are left out and counted.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,17 +9,14 @@ use crate::convert::{iso, parse_time, tag_name};
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedFile, PlannedNote, Stamp, Tree, attachment, file_name, html, rewrite_links};
 
-/// One Joplin item: its text above the metadata, and the metadata.
 struct Item {
     title: String,
     body: String,
     meta: HashMap<String, String>,
 }
 
-/// Split a `.md` file into its text and the trailing `key: value` block.
 fn parse_item(text: &str) -> Option<Item> {
     let lines: Vec<&str> = text.lines().collect();
-    // The metadata is the last block of `key: value` lines, after a blank line.
     let mut i = lines.len();
     while i > 0 && !lines[i - 1].trim().is_empty() {
         i -= 1;
@@ -85,7 +75,6 @@ fn by_type<'a>(all: &'a [Item], t: &str) -> Vec<&'a Item> {
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
     let all = items(tree);
-    // Notebook id → path (parents first; a loop or a very deep chain stops).
     let folders: HashMap<String, &Item> = by_type(&all, "2").into_iter().filter_map(|f| Some((f.meta.get("id")?.clone(), f))).collect();
     let folder_path = |id: &str| {
         let mut id = id.to_string();
@@ -107,7 +96,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             note_tags.entry(n.as_str()).or_default().push(t.clone());
         }
     }
-    // Resources: id → stored file name and bytes.
     let mut taken_files = HashSet::new();
     let mut resources: HashMap<String, String> = HashMap::new();
     let mut copied: HashMap<String, String> = HashMap::new();
@@ -118,7 +106,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             p.starts_with("resources/") && stem == id
         });
         let Some((src, bytes)) = bytes else { continue };
-        // One copy per source file, even when the export lists a resource twice.
         if let Some(stored) = copied.get(src) {
             resources.insert(id.clone(), stored.clone());
             continue;
@@ -135,7 +122,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         copied.insert(src.to_string(), file_name(&target).to_string());
         plan.files.push(PlannedFile { path: NotePath::new(target), bytes: bytes.to_vec(), times: tree.stamp(src) });
     }
-    // First pass: where each note will be, so links can name them.
     let mut taken_notes = HashSet::new();
     let (mut skipped_deleted, mut skipped_encrypted, mut conflicts) = (0, 0, 0);
     let mut planned: Vec<(&Item, String)> = Vec::new();

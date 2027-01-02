@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Evernote `.enex` exports (one or many notes per file).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -24,8 +23,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut taken_notes = HashSet::new();
     for (path, _) in tree.iter().filter(|(p, _)| p.to_ascii_lowercase().ends_with(".enex")) {
         let xml = tree.text(path).unwrap_or_default();
-        // Multi-notebook exports: put each .enex in a folder named after it,
-        // unless there's only one.
         let many = tree.paths().filter(|p| p.to_ascii_lowercase().ends_with(".enex")).count() > 1;
         let folder = if many { sanitize_title(file_name(path).trim_end_matches(".enex")) } else { String::new() };
         let mut count = 0;
@@ -38,7 +35,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             let source = first(note, "source-url").map(|s| unescape(s.trim()));
 
             let mut by_hash: HashMap<String, String> = HashMap::new();
-            // The attachments in the order the file lists them.
             let mut order: Vec<String> = Vec::new();
             for res in elements(note, "resource") {
                 let Some(r) = resource(res) else {
@@ -66,7 +62,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 e
             };
             let mut body = to_markdown(&content, &mut media);
-            // Attachments not referenced in the body still belong to the note.
             for h in &order {
                 if let Some(e) = by_hash.get(h).filter(|_| !used.contains(h)) {
                     let _ = write!(body, "\n{e}\n");
@@ -103,7 +98,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     plan
 }
 
-/// Inner text of every `<name …>…</name>` (non-nested).
 fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     let open = format!("<{name}");
     let close = format!("</{name}>");
@@ -112,7 +106,6 @@ fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 
         loop {
             let i = rest.find(&open)?;
             let after = &rest[i + open.len()..];
-            // `<note>` must not match `<note-attributes>`.
             if !after.starts_with(['>', ' ', '\t', '\n', '\r', '/']) {
                 rest = after;
                 continue;
@@ -130,7 +123,6 @@ fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 
     })
 }
 
-/// Find a closing tag, skipping CDATA sections (ENML lives in one).
 fn find_close(body: &str, close: &str) -> Option<usize> {
     let mut offset = 0;
     loop {
@@ -158,7 +150,6 @@ fn cdata(s: &str) -> String {
 }
 
 fn resource(xml: &str) -> Option<Resource> {
-    // Drop recognition data (OCR XML) so it can't be mistaken for content.
     let data = first(xml, "data")?;
     let cleaned: String = data.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = base64::engine::general_purpose::STANDARD.decode(cleaned).ok()?;
@@ -181,7 +172,6 @@ fn ext_for(mime: &str) -> &str {
     }
 }
 
-/// `20261101T120000Z` → `2026-11-01T12:00:00Z`.
 fn enex_time(s: &str) -> Option<String> {
     let head = s.get(..15).filter(|h| h.is_ascii())?;
     if head.as_bytes()[8] != b'T' || !head[..8].bytes().all(|c| c.is_ascii_digit()) {

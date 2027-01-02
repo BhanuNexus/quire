@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hostile exports: every importer must plan without panicking, and without
-//! output out of proportion to its input, whatever the export holds.
-//!
-//! The mutations are fuzz-style but deterministic (a fixed-seed generator),
-//! so a failure reproduces. Regression tests for the reviewed cases come first.
 
 use std::path::Path;
 
@@ -35,14 +30,12 @@ fn percent_escapes_cut_in_a_character_do_not_panic() {
     }
     assert_eq!(crate::percent_decode("a%20b%41"), "a bA");
     assert_eq!(crate::percent_decode("%a€"), "%a€");
-    // And through the HTML-folder importer that reads it from a link.
     let p = plan_of(&[("a.html", &b"<p><img src=\"%a\xe2\x82\xac.png\"> <a href=\"b%\">x</a></p>"[..])], Source::Html);
     assert_eq!(p.notes.len(), 1);
 }
 
 #[test]
 fn an_attachment_listed_many_times_is_copied_once() {
-    // Day One: one photo, listed by 500 entries.
     let entry = r#"{"text":"x","photos":[{"identifier":"P","md5":"abc"}]}"#;
     let json = format!("{{\"metadata\":{{}},\"entries\":[{}]}}", vec![entry; 500].join(","));
     let photo = vec![7u8; 1024];
@@ -51,7 +44,6 @@ fn an_attachment_listed_many_times_is_copied_once() {
     assert_eq!(p.files.len(), 1, "one copy of the source file");
     assert!(p.notes.iter().all(|n| n.content.contains("![[abc.jpeg]]")), "{}", p.notes[0].content);
 
-    // Keep: one picture, attached to 200 notes.
     let note =
         r#"{"title":"n","textContent":"t","userEditedTimestampUsec":1,"attachments":[{"filePath":"pic.jpg","mimetype":"image/jpeg"}]}"#;
     let files: Vec<(String, Vec<u8>)> = (0..200)
@@ -64,7 +56,6 @@ fn an_attachment_listed_many_times_is_copied_once() {
     assert_eq!(p.files.len(), 1);
     assert!(p.notes.iter().all(|n| n.content.contains("![[pic.jpg]]")));
 
-    // Joplin: one resource file named by 100 resource records.
     let res = |i: usize| format!("pic\n\nid: 44444444444444444444444444444444\nfilename: p.png\ntype_: 4\nx: {i}");
     let mut files: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("{i:032}.md"), res(i).into_bytes())).collect();
     files.push(("resources/44444444444444444444444444444444.png".into(), photo));
@@ -75,7 +66,6 @@ fn an_attachment_listed_many_times_is_copied_once() {
 
 #[test]
 fn roam_references_are_bounded_in_size_and_depth() {
-    // One 1 MB block, referenced 20 000 times, and a chain of blocks that each quote the next.
     let big = "x".repeat(1 << 20);
     let refs = "((big)) ".repeat(20_000);
     let json = format!(
@@ -85,13 +75,10 @@ fn roam_references_are_bounded_in_size_and_depth() {
     let out: usize = p.notes.iter().map(|n| n.content.len()).sum();
     assert!(out < 12 << 20, "output was {out} bytes for a {} byte export", json.len());
     assert!(p.warnings.iter().any(|w| w.contains("too large")), "{:?}", p.warnings);
-    // A reference copies at most a short quote, and never expands the references inside it.
     let note = &p.notes.iter().find(|n| n.path.as_str() == "P.md").unwrap().content;
     assert!(note.contains("“b ((c))”") || note.contains("“c ((b))”"), "references inside a quote stay as written");
     assert!(!note.contains(&"x".repeat(400)), "a quote is cut");
 }
-
-// ---- fuzz-style ----
 
 struct Rng(u64);
 impl Rng {
@@ -245,7 +232,6 @@ fn every_importer_survives_mutated_exports() {
     for (k, kind) in Source::ALL.into_iter().enumerate() {
         let base = seeds(kind);
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1));
-        // The untouched seeds plan fine.
         let clean: Vec<(&str, &[u8])> = base.iter().map(|(p, b)| (*p, b.as_slice())).collect();
         let _ = plan_of(&clean, kind);
         let rounds = std::env::var("QUIRE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
@@ -254,7 +240,6 @@ fn every_importer_survives_mutated_exports() {
                 base.iter().map(|(p, b)| (*p, if rng.below(3) == 0 || round == 0 { mutate(&mut rng, b) } else { b.clone() })).collect();
             let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (*p, b.as_slice())).collect();
             let plan = plan_of(&refs, kind);
-            // Output stays in proportion to the input.
             let input: usize = files.iter().map(|(_, b)| b.len()).sum();
             let out: usize =
                 plan.notes.iter().map(|n| n.content.len()).sum::<usize>() + plan.files.iter().map(|f| f.bytes.len()).sum::<usize>();

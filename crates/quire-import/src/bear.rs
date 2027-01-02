@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Bear: `.bear2bk` backups and `TextBundle` folders.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +26,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             plan.warnings.push(format!("{bundle}: no text file"));
             continue;
         };
-        // Assets get vault-unique names; links are rewritten to embeds.
         let mut assets = HashMap::new();
         let prefix = format!("{bundle}/assets/");
         for (path, bytes) in tree.iter().filter(|(p, _)| p.starts_with(&prefix)) {
@@ -63,8 +61,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     plan
 }
 
-/// The note's text, with its creation and modification dates from the
-/// bundle's `info.json` (Bear writes them under `net.shinyfrog.bear`) as front matter.
 fn front_matter_with_dates(tree: &Tree, bundle: &str, body: String) -> String {
     let Some(info) = tree.text(&format!("{bundle}/info.json")) else { return body };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&info) else { return body };
@@ -77,15 +73,12 @@ fn front_matter_with_dates(tree: &Tree, bundle: &str, body: String) -> String {
     if let Some(m) = get("modificationDate") {
         fields.push(("updated".to_string(), Field::One(iso(m))));
     }
-    // A note that already has front matter keeps it as it is.
     if fields.is_empty() || body.starts_with("---\n") {
         return body;
     }
     format!("{}{body}", front_matter(&fields))
 }
 
-/// Bear's `#multi word tag#` → `#multi-word-tag`. Single-word and nested
-/// tags (`#work/q4`) are already valid Quire tags.
 pub(crate) fn normalize_tags(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut in_fence = false;
@@ -102,8 +95,6 @@ pub(crate) fn normalize_tags(src: &str) -> String {
         while i < chars.len() {
             let at_boundary = i == 0 || chars[i - 1].is_whitespace();
             if chars[i] == '#' && at_boundary && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '#') {
-                // Look for a closing '#' preceded by non-space and followed by
-                // a boundary, with at least one space inside.
                 if let Some(close) = (i + 2..chars.len()).find(|&j| {
                     chars[j] == '#'
                         && !chars[j - 1].is_whitespace()

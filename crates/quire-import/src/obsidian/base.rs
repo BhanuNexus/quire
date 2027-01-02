@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Obsidian Bases: a `.base` file is YAML with `filters`, `properties` and
-//! `views` (`table` or `cards`).
-//!
-//! Each view becomes a `quire-view` spec. Filters it can say (`and`/`or`
-//! with `file.inFolder("…")`, `file.hasTag("…")` and property comparisons)
-//! go into the spec; when a filter needs more (`not`, functions, dates),
-//! the whole filter becomes an expression ([`super::expr`]) the app checks
-//! for each note. `formulas` add computed columns and `summaries` a row of
-//! totals under a table (or a line under cards). `groupBy` groups rows
-//! (0.11). Views of type `kanban` and `map` are shown as a board and as
-//! pins on a world outline; a board's hand-placed card order, swimlanes and
-//! column colours are Quire's own keys in the view (`cardOrder`,
-//! `swimlaneBy`, `columnColors`), written with [`set_view_key`], which
-//! changes only those lines. Not supported (and said so): other view types
-//! and functions [`super::expr`] doesn't know.
 
 use std::fmt::Write as _;
 
@@ -24,14 +9,11 @@ use yaml_rust2::Yaml;
 pub enum ViewKind {
     Table,
     Cards,
-    /// Columns by `groupBy` (Obsidian 1.14).
     Kanban,
-    /// Pins from `lat`/`lng` or `location` (Quire 0.11; Obsidian's Maps plugin uses `type: map`).
     Map,
 }
 
 impl ViewKind {
-    /// As `type:` names it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Table => "table",
@@ -42,48 +24,31 @@ impl ViewKind {
     }
 }
 
-/// One view of a base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseView {
     pub name: String,
     pub kind: ViewKind,
-    /// `quire-view` text, without fences.
     pub spec: String,
-    /// Column names from `properties: … displayName`, by view field.
     pub labels: Vec<(String, String)>,
-    /// What this view's settings use that Quire can't show.
     pub unsupported: Vec<String>,
-    /// The columns, in order, as the base names them (`file.name`,
-    /// `status`, `formula.total`, `file.mtime`).
     pub columns: Vec<String>,
-    /// Column → summary (a built-in name like `Sum`, or one of the base's own).
     pub summaries: Vec<(String, String)>,
-    /// The filter as an expression, when the spec can't say it: the spec
-    /// then lists every note and this decides.
     pub filter: Option<String>,
-    /// Sort by a column the spec can't sort by (a formula, `file.mtime`), descending?
     pub sort: Option<(String, bool)>,
-    /// Applied after `filter` when there is one.
     pub limit: Option<usize>,
-    /// `groupBy`: the field rows are grouped by, and descending?
     pub group: Option<(String, bool)>,
-    /// `coordinates` of a map view: the property holding `[lat, lng]`, when not the default.
     pub coordinates: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Base {
     pub views: Vec<BaseView>,
-    /// `formulas:` by name, as written.
     pub formulas: Vec<(String, String)>,
-    /// `summaries:` (the base's own summaries) by name, as written.
     pub custom_summaries: Vec<(String, String)>,
-    /// Display names from `properties:`, by column as the base names it.
     pub display: Vec<(String, String)>,
 }
 
 impl Base {
-    /// The heading of a column: its display name, or the name without `note.`/`formula.`.
     pub fn label(&self, column: &str) -> String {
         if let Some((_, l)) = self.display.iter().find(|(k, _)| k == column || k.strip_prefix("note.") == Some(column)) {
             return l.clone();
@@ -104,7 +69,6 @@ fn s(y: &Yaml) -> Option<String> {
     }
 }
 
-/// A Bases property name as a view field (`note.author` → `author`).
 fn field(p: &str) -> Result<String, String> {
     let p = p.trim();
     Ok(match p {
@@ -128,7 +92,6 @@ fn unquote(v: &str) -> String {
     }
 }
 
-/// A filter's pieces: sources (OR'ed) and conditions (AND'ed).
 #[derive(Default, Clone)]
 struct Filters {
     sources: Vec<String>,
@@ -136,7 +99,6 @@ struct Filters {
     unsupported: Vec<String>,
 }
 
-/// A filter tree (`and`/`or`/`not` lists of expressions) as one expression.
 fn filter_expr(y: &Yaml) -> Option<String> {
     match y {
         Yaml::String(e) => Some(format!("({e})")),
@@ -171,7 +133,6 @@ impl Filters {
         }
     }
 
-    /// One expression: a source, a condition, or neither.
     fn expr(&mut self, e: &str, in_or: bool) {
         let e = e.trim();
         let call = |name: &str| e.strip_prefix(name).and_then(|r| r.strip_suffix(')')).map(unquote);
@@ -237,13 +198,10 @@ impl Filters {
     }
 }
 
-/// `name: expression` pairs of a YAML map (`formulas:`, `summaries:`).
 fn named(y: &Yaml) -> Vec<(String, String)> {
     y.as_hash().map_or_default(|h| h.iter().filter_map(|(k, v)| Some((s(k)?, s(v)?))).collect())
 }
 
-/// A column name as a quire-view key part (`order."to: do"`), as
-/// `quire_index::views::column_key` writes it (this crate doesn't depend on the index).
 fn quire_index_column_key(column: &str) -> String {
     if column.is_empty() {
         "(none)".into()
@@ -254,7 +212,6 @@ fn quire_index_column_key(column: &str) -> String {
     }
 }
 
-/// `[a, "b, c"]` for a quire-view line.
 fn id_list(ids: &[String]) -> String {
     let items: Vec<String> = ids
         .iter()
@@ -269,7 +226,6 @@ fn id_list(ids: &[String]) -> String {
     format!("[{}]", items.join(", "))
 }
 
-/// Read a `.base` file.
 pub fn parse(text: &str) -> Result<Base, String> {
     let docs = quire_markdown::frontmatter::load_yaml(text).map_err(|e| format!("this base can't be read: {e}"))?;
     let doc = docs.into_iter().next().unwrap_or(Yaml::Null);
@@ -304,7 +260,6 @@ pub fn parse(text: &str) -> Result<Base, String> {
         if !v["filters"].is_badvalue() {
             f.node(&v["filters"], false);
         }
-        // `groupBy: {property: note.status, direction: DESC}`, or just the property.
         let group_by = match &v["groupBy"] {
             Yaml::String(p) => Some((p.clone(), false)),
             Yaml::Hash(_) => s(&v["groupBy"]["property"])
@@ -322,7 +277,6 @@ pub fn parse(text: &str) -> Result<Base, String> {
         if kind == ViewKind::Kanban && group.is_none() && v["groupBy"].is_badvalue() {
             notes.push("a board without “groupBy” (grouped by status)".into());
         }
-        // A filter the spec can't say: the whole filter is checked note by note.
         let view_expr = if v["filters"].is_badvalue() { None } else { filter_expr(&v["filters"]) };
         let filter = (!f.unsupported.is_empty())
             .then(|| [top_expr.clone(), view_expr].into_iter().flatten().collect::<Vec<_>>().join(" && "))
@@ -385,7 +339,6 @@ pub fn parse(text: &str) -> Result<Base, String> {
         if let Some((g, _)) = &group {
             push("group", g);
         }
-        // The board's own settings, in the spec's words.
         if kind == ViewKind::Kanban {
             if let Some(Ok(lane)) = s(&v["swimlaneBy"]).map(|l| field(&l)) {
                 push("swimlanes", &lane);
@@ -407,7 +360,6 @@ pub fn parse(text: &str) -> Result<Base, String> {
         }
         let coordinates = s(&v["coordinates"]).and_then(|c| field(&c).ok());
         let name = s(&v["name"]).unwrap_or_else(|| format!("View {}", n + 1));
-        // What still can't be shown: filters with nothing to check them by, and the view notes.
         let mut unsupported = if filter.is_none() { f.unsupported } else { Vec::new() };
         unsupported.extend(notes);
         views.push(BaseView {
@@ -428,7 +380,6 @@ pub fn parse(text: &str) -> Result<Base, String> {
     Ok(Base { views, formulas, custom_summaries, display })
 }
 
-/// One line of a `.base` file, measured.
 struct YLine<'a> {
     start: usize,
     end: usize,
@@ -452,24 +403,18 @@ fn is_blank(l: &YLine<'_>) -> bool {
     l.text.is_empty() || l.text.starts_with('#')
 }
 
-/// The key of a `key: value` / `key:` text (quotes taken off).
 fn line_key(t: &str) -> Option<String> {
     let t = t.strip_prefix("- ").unwrap_or(t);
     let at = t.find(": ").or_else(|| t.ends_with(':').then(|| t.len() - 1))?;
     Some(unquote(&t[..at]))
 }
 
-/// The value of one of Quire's view keys, as YAML lines under `key:`
-/// (indented by two spaces) or after it on the same line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum YamlValue {
-    /// `key: value` (the value already quoted as YAML needs).
     Inline(String),
-    /// `key:` then these lines, each indented two more than the key.
     Block(Vec<String>),
 }
 
-/// `cardOrder:` as a block: one list per column.
 pub fn card_order_yaml(order: &[(String, Vec<String>)]) -> YamlValue {
     let q = quire_markdown::frontmatter::yaml_scalar;
     let mut lines = Vec::new();
@@ -484,25 +429,15 @@ pub fn card_order_yaml(order: &[(String, Vec<String>)]) -> YamlValue {
     YamlValue::Block(lines)
 }
 
-/// `columnColors:` as a block.
 pub fn colors_yaml(colors: &[(String, String)]) -> YamlValue {
     let q = quire_markdown::frontmatter::yaml_scalar;
     YamlValue::Block(colors.iter().map(|(c, v)| format!("{}: {}", q(c), q(v))).collect())
 }
 
-/// Set (or with `None` remove) `key` in view `view` of a `.base` file.
-///
-/// Only the lines of that key change: comments, key order, unknown keys and
-/// the other views keep their bytes, so a base edited in Obsidian and
-/// Quire keeps what each wrote. `None` when the file's `views` isn't a block
-/// list Quire can find view `view` in (a flow list `views: [{…}]`, a view
-/// written as a flow map `- {type: kanban}`, say), or when the result
-/// wouldn't read back as the same views: a `.base` is never left invalid.
 pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue>) -> Option<String> {
     let lines = ylines(text);
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let views_at = lines.iter().position(|l| l.indent == 0 && line_key(l.text).as_deref() == Some("views") && l.text.ends_with(':'))?;
-    // The items: `- ` lines at the first item's indent, until a line back at column 0.
     let mut items: Vec<usize> = Vec::new();
     let mut dash = None;
     let mut end = lines.len();
@@ -525,13 +460,10 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
     let dash = dash?;
     let first = *items.get(view)?;
     let last = items.get(view + 1).copied().unwrap_or(end);
-    // A view written as a flow map (`- {type: kanban, …}`) has no block
-    // lines to add a key to: leave it (0.11 review M6).
     if lines[first].text.trim_start_matches('-').trim_start().starts_with(['{', '[', '&', '*', '!', '|', '>']) {
         return None;
     }
     let key_indent = dash + 2;
-    // The key's lines inside the item: its line and deeper ones after it.
     let mut found: Option<(usize, usize)> = None;
     for i in first..last {
         let l = &lines[i];
@@ -563,14 +495,12 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
     });
     let (from, to, text_new) = match (found, new_text) {
         (Some((i, _)), Some(_)) if i == first => {
-            // The key sits on the `- ` line itself: leave it, it's the view's first key.
             return None;
         }
         (Some((i, stop)), Some(t)) => (lines[i].start, lines[stop - 1].end, t),
         (Some((i, stop)), None) if i != first => (lines[i].start, lines[stop - 1].end, String::new()),
         (Some(_) | None, None) => return Some(text.to_string()),
         (None, Some(t)) => {
-            // After the item's last line.
             let last_line = (first..last).rev().find(|&i| !is_blank(&lines[i])).unwrap_or(first);
             let at = lines[last_line].end;
             let t = if text[..at].ends_with('\n') { t } else { format!("{nl}{t}") };
@@ -578,8 +508,6 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
         }
     };
     let out = format!("{}{text_new}{}", &text[..from], &text[to..]);
-    // Whatever shape the YAML had, never write a base that doesn't read
-    // back, or that lost a view.
     let views =
         |t: &str| quire_markdown::frontmatter::load_yaml(t).ok().map(|d| d.first().map_or(0, |d| d["views"].as_vec().map_or(0, Vec::len)));
     match (views(text), views(&out)) {
@@ -588,7 +516,6 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
     }
 }
 
-/// What a note made by [`to_note`] can't carry over from this view.
 fn lost_in_note(v: &BaseView) -> Vec<String> {
     let mut out = v.unsupported.clone();
     if v.filter.is_some() {
@@ -603,8 +530,6 @@ fn lost_in_note(v: &BaseView) -> Vec<String> {
     out
 }
 
-/// "Convert to note with quire-view": a note with one view per base view,
-/// and what didn't convert in a callout.
 pub fn to_note(base: &Base, title: &str) -> String {
     let mut out = format!("# {title}\n\n");
     let mut skipped: Vec<String> = base.views.iter().flat_map(lost_in_note).collect();
@@ -671,7 +596,6 @@ views:
         assert_eq!(b.views.len(), 3);
         let v = &b.views[0];
         assert_eq!((v.name.as_str(), v.kind), ("Active", ViewKind::Table));
-        // Projects AND urgent: more than a spec's sources can say, so the filter is an expression.
         assert_eq!(v.filter.as_deref(), Some(r#"((file.inFolder("Projects")) && (status != "done")) && ((file.hasTag("urgent")))"#));
         assert_eq!(v.spec, "sort: due desc\nfields: [title, status, owner.name]\nlayout: table\n");
         assert_eq!(v.limit, Some(20));
@@ -684,7 +608,6 @@ views:
         let cards = &b.views[1];
         assert_eq!(cards.filter.as_deref(), Some(r#"((file.inFolder("Projects")) && (status != "done")) && !((file.hasTag("archived")))"#));
         assert_eq!(cards.spec, "fields: [title]\nlayout: list\n");
-        // Only a folder and a comparison: the spec says it all.
         let map = &b.views[2];
         assert_eq!(map.spec, "from: Projects/\nwhere: status != done\nfields: [title]\nlayout: map\n");
         assert_eq!((map.kind, map.filter.as_deref()), (ViewKind::Map, None));
@@ -697,7 +620,6 @@ views:
         assert_eq!(parse("").unwrap().views.len(), 1, "an empty base is one table of every note");
     }
 
-    /// Formulas and summaries as Obsidian's Bases syntax documents them.
     const BUDGET: &str = r#"
 filters:
   and:
@@ -761,7 +683,6 @@ views:
         assert_eq!(overdue.filter.as_deref(), Some(r#"((file.inFolder("Bills"))) && ((formula.overdue))"#));
     }
 
-    /// A board as Obsidian 1.14 writes it, with keys Quire doesn't know.
     const BOARD: &str = "# My tasks\nfilters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: kanban\n    name: Board\n    groupBy:\n      property: note.status\n      direction: ASC\n    order:\n      - file.name\n      - priority\n    columnWidth: 280   # Obsidian's\n    image: note.cover\n  - type: table\n    name: All\n    groupBy: priority\n    rowHeight: tall\nsomethingNew:\n  keep: me\n";
 
     #[test]
@@ -775,7 +696,6 @@ views:
         assert_eq!(b.views[1].spec, "from: Tasks/\nfields: [title]\nlayout: table\ngroup: priority\n");
     }
 
-    /// Quire's board keys go into the view; every other byte of the file stays.
     #[test]
     fn view_keys_keep_unknown_keys() {
         let order =
@@ -797,7 +717,6 @@ views:
                 .replace("color.doing: \"#3b82f6\"", "color.doing: #3b82f6")
                 .replace("order.\"in progress\"", "order.in progress")
         );
-        // Replacing a key changes only its lines; the second view and unknown keys are untouched.
         let order2 = vec![("todo".to_string(), vec!["Tasks/A.md".to_string()])];
         let again = set_view_key(&out, 0, "cardOrder", Some(&card_order_yaml(&order2))).unwrap();
         assert!(again.contains("    cardOrder:\n      todo:\n        - Tasks/A.md\n    swimlaneBy: note.priority\n"), "{again}");
@@ -810,43 +729,33 @@ views:
         ] {
             assert!(again.contains(kept), "{kept:?} in {again}");
         }
-        // Removing it gives back the file as it was before.
         let removed = set_view_key(&again, 0, "cardOrder", None).unwrap();
         let removed = set_view_key(&removed, 0, "swimlaneBy", None).unwrap();
         assert_eq!(set_view_key(&removed, 0, "columnColors", None).unwrap(), BOARD);
-        // The second view: added at its end, before the next top-level key.
         let second = set_view_key(BOARD, 1, "swimlaneBy", Some(&YamlValue::Inline("status".into()))).unwrap();
         assert!(second.ends_with("    rowHeight: tall\n    swimlaneBy: status\nsomethingNew:\n  keep: me\n"), "{second}");
         assert!(set_view_key(BOARD, 2, "x", None).is_none(), "no third view");
         assert!(set_view_key("views: [{type: table}]\n", 0, "x", Some(&YamlValue::Inline("1".into()))).is_none());
-        // CRLF files stay CRLF.
         let crlf = BOARD.replace('\n', "\r\n");
         let out = set_view_key(&crlf, 0, "swimlaneBy", Some(&YamlValue::Inline("priority".into()))).unwrap();
         assert!(out.contains("    swimlaneBy: priority\r\n  - type: table") && !out.replace("\r\n", "").contains('\n'));
     }
 
-    /// 0.11 review M6: a view written as a flow map is left alone, and no
-    /// edit ever leaves a base that doesn't read back.
     #[test]
     fn flow_style_views_are_never_broken() {
         let order = card_order_yaml(&[("todo".into(), vec!["A.md".into()])]);
         let flow = "views:\n  - {type: kanban, name: B, groupBy: status}\n";
         assert!(set_view_key(flow, 0, "cardOrder", Some(&order)).is_none());
         assert!(parse(flow).is_ok(), "still readable");
-        // A multi-line flow map, an anchor and an alias: refused too.
         for text in ["views:\n  - {type: kanban,\n     name: B}\n", "views:\n  - &v\n    type: kanban\n  - *v\n"] {
             if let Some(out) = set_view_key(text, 0, "cardOrder", Some(&order)) {
                 assert!(yaml_rust2::YamlLoader::load_from_str(&out).is_ok(), "{out}");
             }
         }
-        // A value that would break the YAML is refused, not written.
         let bad = YamlValue::Block(vec!["{".into()]);
         assert!(set_view_key(BOARD, 0, "cardOrder", Some(&bad)).is_none());
     }
 
-    /// A `.base` file nested 100,000 deep (lists, flow, a mix) is refused,
-    /// not an overflow of the stack: `yaml-rust2` limits flow nesting but not
-    /// block nesting. Run on an ordinary thread (2 MiB).
     #[test]
     fn a_base_nested_100000_deep_is_refused_without_overflowing_the_stack() {
         let n = 100_000;

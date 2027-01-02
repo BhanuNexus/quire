@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Roam Research: the JSON export (`Export → JSON`).
-//!
-//! Each page becomes a note: blocks are a nested list, `{{[[TODO]]}}` and
-//! `{{[[DONE]]}}` become tasks, `((block refs))` become the quoted block and
-//! a link to its page (as Logseq's import does), `#[[tags]]` and dates in
-//! `[[November 10th, 2026]]` links follow Quire's names, and daily pages go
-//! to `Daily/YYYY-MM-DD.md`. Attributes (`Status:: done`) stay as inline fields.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -19,10 +12,8 @@ use crate::logseq::title_date;
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedNote, Stamp, Tree};
 
-/// Nesting deeper than this is written at this depth.
 const MAX_DEPTH: usize = 40;
 
-/// Does this JSON file look like a Roam export (an array of pages with titles and blocks)?
 pub(crate) fn looks_like(head: &str) -> bool {
     let h = head.trim_start();
     h.starts_with('[')
@@ -45,7 +36,6 @@ pub(crate) fn detect(tree: &Tree) -> bool {
 }
 
 struct Blocks {
-    /// uid → (text, page title)
     by_uid: HashMap<String, (String, String)>,
 }
 
@@ -60,7 +50,6 @@ fn collect(children: &[Value], page: &str, out: &mut Blocks) {
     }
 }
 
-/// `[[Page]]` names written the way the pages are filed.
 fn rewrite_links(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -85,7 +74,6 @@ fn rewrite_links(s: &str) -> String {
     out
 }
 
-/// `__italic__` → `*italic*`, `^^highlight^^` → `==highlight==`.
 fn inline_marks(s: &str) -> String {
     let marked = s.replace("^^", "==");
     let mut res = String::with_capacity(marked.len());
@@ -114,17 +102,11 @@ struct Cx<'a> {
     blocks: &'a Blocks,
     unresolved: usize,
     macros: HashSet<String>,
-    /// Bytes of referenced text still allowed to be copied in (all pages together).
     budget: usize,
-    /// References left as `((uid))` because the budget ran out.
     cut: usize,
 }
 
-/// The most text one `((uid))` or embed copies; the rest becomes "…".
 const MAX_REF_CHARS: usize = 300;
-/// The most referenced text copied into the notes of one import. A
-/// reference never expands another reference (the depth is one), so this is
-/// the only bound on the output a hostile export can ask for.
 const MAX_EXPANSION: usize = 4 << 20;
 
 impl Cx<'_> {
@@ -148,7 +130,6 @@ impl Cx<'_> {
         }
     }
 
-    /// `((uid))` and `{{[[embed]]: …}}`, macros, tags, links, marks.
     fn text(&mut self, s: &str) -> String {
         let mut out = String::with_capacity(s.len());
         let mut rest = s;
@@ -163,7 +144,6 @@ impl Cx<'_> {
                     rest = body;
                     continue;
                 };
-                // The macro may hold `}}` of a nested `{{ }}`; Roam's own are flat.
                 let inner = body[..e].trim();
                 let (name, arg) = inner.split_once(':').map_or((inner, ""), |(n, a)| (n.trim(), a.trim()));
                 let key = name.trim_start_matches("[[").trim_end_matches("]]").to_ascii_lowercase();
@@ -201,20 +181,17 @@ impl Cx<'_> {
         out.push_str(rest);
         outside_code(&out, |part| {
             let mut s = part.to_string();
-            // `#[[multi word]]` is a tag.
             while let Some(i) = s.find("#[[") {
                 let Some(e) = s[i..].find("]]").map(|e| i + e) else { break };
                 let tag = crate::convert::tag_name(&s[i + 3..e]);
                 s.replace_range(i..e + 2, &format!("#{tag}"));
             }
-            // `[text]([[Page]])` is an alias.
             let s = alias_links(&s);
             inline_marks(&rewrite_links(&s))
         })
     }
 }
 
-/// `[text]([[Page]])` → `[[Page|text]]`.
 fn alias_links(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -418,7 +395,6 @@ mod tests {
         deep.push_str(&s);
         deep.push_str("},{\"title\":\"..\",\"children\":[]},{\"title\":\"CON\",\"children\":[]}]");
         let p = plan(&Tree::from_files([("g.json", deep.as_bytes())]));
-        // serde_json refuses nesting past its limit instead of overflowing the stack.
         assert!(p.notes.is_empty() || p.notes.iter().all(|n| !n.path.as_str().contains("..")), "{:?}", p.notes);
         let shallow = "[{\"title\":\"../../etc/evil\",\"children\":[{\"string\":\"x\"}]},{\"title\":\"..\",\"children\":[]}]";
         let p = plan(&Tree::from_files([("g.json", shallow.as_bytes())]));
