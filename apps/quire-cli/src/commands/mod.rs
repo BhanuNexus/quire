@@ -262,9 +262,6 @@ pub(crate) fn load_with(vault: &str, cache: StartupCache) -> Result<(Vault, Inde
         svc.load(v.clone());
     }
     svc.flush();
-    if let Some(why) = svc.take_listing_failure() {
-        return Err(format!("couldn't list the notes in {vault}: {why}"));
-    }
     Ok((v, svc, t.elapsed().as_secs_f64() * 1000.0))
 }
 
