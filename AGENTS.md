@@ -33,6 +33,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-it
 cargo deny check advisories bans licenses sources   # cargo install cargo-deny
 typos                                                # cargo install typos-cli
 python3 -I packaging/check-layering.py && packaging/check-design-notes.sh && packaging/check-comment-labels.sh
+cargo xtask comments
 packaging/test-unpack-engine.sh && packaging/test-release-files.sh && packaging/test-check-ci-green.sh
 python3 -I packaging/test-check-changelog.py && python3 -I packaging/test-ratchet.py && python3 -I packaging/test-pin-models.py
 shellcheck --severity=error packaging/*.sh packaging/*/*.sh apps/quire-sync-server/*.sh
@@ -86,6 +87,7 @@ Each is tagged by what enforces it: `[test]`, `[lint]` (clippy or cargo-deny; th
 - Every MCP tool that returns paths, titles, counts or snippets hides what `common::visible` hides; a ranked list ranks only visible notes. `[test]` `crates/quire-mcp/tests/visibility.rs` (every read tool of the registry); `[review only]` for write tools. `search` and `ask` rank through the caller's view, whose word statistics count only its notes (`docs/design/0.14-agent-index.md`). Left: the time a search takes still grows with a word's use in hidden notes (a posting-list scan before "nothing"); closing it needs per-view document frequencies, 0.14.x (`docs/design/0.14-agent-index.md` §3.11)
 - Make file names Windows-safe (reserved names, `:?*`, trailing space or dot): `quire_sync::names`. `[test]` for sync names; `[review only]` for new code
 - A persisted-format change keeps old data loadable and gets a note in `docs/formats/`. `[review only]`
+- Write no new comments, in any language: say it with a clearer name, a type, a named constant, a test named after the rule, or the `reason` of an `#[expect]`; a decision none of these can hold goes in `docs/design/`. Licence headers and lines a tool reads (`#!`, `# shellcheck`) are fine. Each crate has a budget that only goes down (`tools/xtask/comment-budget.toml`): after removing comments run `cargo xtask comments --lower`, and never raise a number by hand. Do not strip a comment that gives a reason until the reason has a new home. `[test]` `cargo xtask comments`
 - No workstream or phase labels (`WS-B`, `F0`) and no bare `design §4.6` in code comments: name the feature, or write `docs/design/<note>.md` §N for a section that exists. `[test]` `packaging/check-comment-labels.sh`
 
 ## Commits and the changelog

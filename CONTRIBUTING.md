@@ -42,6 +42,7 @@ CI runs the same checks (the tests on Linux x86-64 and ARM64, macOS and Windows)
 
 - Keep PRs focused, one change per PR. Add tests for behaviour changes.
 - A user-visible change gets one bullet under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) (Added, Changed, Fixed or Security): at most two sentences, about what a person sees, not what the code does. Detail goes in the design note. Good: "On a slow disk, one save no longer holds up every other save while it is flushed to disk." There are no fragment files. CI warns on a pull request that changes source under `crates/` or `apps/` without a `CHANGELOG.md` change; if no line is due, label the pull request `no-changelog`.
+- Write no new code comments. Quire is moving what its comments say into names, types and tests, and CI fails when a crate gains a comment line (`cargo xtask comments`). [AGENTS.md](AGENTS.md) says where each kind of explanation goes.
 - UI changes: include a before/after screenshot.
 - Commit messages: imperative mood, e.g. "Add kanban column limits".
 
