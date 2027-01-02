@@ -9,7 +9,7 @@
 //! as a character (Ctrl+Alt is `AltGr` on Windows, Option types characters
 //! on macOS).
 
-use crate::commands::{COMMANDS, Command, KeyCombo};
+use crate::commands::{COMMANDS, Command, CommandInfo, KeyCombo};
 use crate::settings::commands::{CommandSettings, macro_id};
 
 /// What a shortcut, a toolbar button or a pinned palette entry runs.
@@ -226,6 +226,21 @@ pub struct Keymap {
     bindings: Vec<(KeyCombo, Action)>,
 }
 
+fn keys_on(info: &CommandInfo, settings: &CommandSettings, platform: Platform) -> Vec<KeyCombo> {
+    let keys: Vec<KeyCombo> = match settings.keys.get(info.id) {
+        Some(specs) => specs.iter().filter_map(|s| KeyCombo::parse(s)).collect(),
+        None => info.keys.to_vec(),
+    };
+    let mut mine: Vec<KeyCombo> = Vec::new();
+    for k in keys {
+        let k = on_platform(info.command, k, platform);
+        if !mine.contains(&k) {
+            mine.push(k);
+        }
+    }
+    mine
+}
+
 impl Keymap {
     pub fn new(settings: &CommandSettings) -> Self {
         Self::for_platform(settings, Platform::current())
@@ -240,18 +255,7 @@ impl Keymap {
     pub fn for_platform(settings: &CommandSettings, platform: Platform) -> Self {
         let mut bindings = Vec::new();
         for info in COMMANDS {
-            let keys: Vec<KeyCombo> = match settings.keys.get(info.id) {
-                Some(specs) => specs.iter().filter_map(|s| KeyCombo::parse(s)).collect(),
-                None => info.keys.to_vec(),
-            };
-            let mut mine: Vec<KeyCombo> = Vec::new();
-            for k in keys {
-                let k = on_platform(info.command, k, platform);
-                if !mine.contains(&k) {
-                    mine.push(k);
-                }
-            }
-            bindings.extend(mine.into_iter().map(|k| (k, Action::Command(info.command))));
+            bindings.extend(keys_on(info, settings, platform).into_iter().map(|k| (k, Action::Command(info.command))));
         }
         for m in &settings.macros {
             if let Some(specs) = settings.keys.get(&macro_id(&m.name)) {
@@ -259,6 +263,11 @@ impl Keymap {
             }
         }
         Self { bindings }
+    }
+
+    /// The keys of `cmd` here, without the rest of the map.
+    pub fn of_command(settings: &CommandSettings, cmd: Command) -> Vec<KeyCombo> {
+        COMMANDS.iter().filter(|info| info.command == cmd).flat_map(|info| keys_on(info, settings, Platform::current())).collect()
     }
 
     pub fn bindings(&self) -> &[(KeyCombo, Action)] {
@@ -359,6 +368,9 @@ mod tests {
         assert_eq!(km.label(Command::Bold, false), "Ctrl+Shift+B");
         assert!(km.keys_of(Command::Italic).is_empty(), "unbound");
         assert_eq!(km.keys(&Action::Macro("Tidy".into())), vec![k("Alt+F9")]);
+        for info in COMMANDS {
+            assert_eq!(Keymap::of_command(&s, info.command), km.keys_of(info.command), "{}", info.id);
+        }
         set_keys(&mut s, &Action::Command(Command::Bold), None);
         assert_eq!(Keymap::new(&s).label(Command::Bold, true), "⌘B", "reset");
         assert!(!is_customized(&s, &Action::Command(Command::Bold)));

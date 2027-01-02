@@ -501,6 +501,10 @@ fn sorted_notes(ws: &mut Workspace, folder: &str, notes: &[NotePath]) -> Vec<Not
 }
 
 /// Folders and their notes, one tree.
+fn rows_out_of_view(top: f32, step: f32, view: egui::Rangef) -> usize {
+    if top > view.max { usize::MAX } else { ((view.min - NOTE_ROW_HEIGHT - top) / step).ceil().max(0.0) as usize }
+}
+
 fn file_tree(
     ui: &mut egui::Ui,
     ws: &mut Workspace,
@@ -516,12 +520,24 @@ fn file_tree(
             let mut draw = |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
-                for (i, p) in notes.iter().enumerate() {
+                let active_at = notes.iter().position(|p| active == Some(p));
+                let mut next_row = 0;
+                while let Some(p) = notes.get(next_row) {
+                    let i = next_row;
+                    next_row += 1;
                     // Rows out of view only take their space: a 10,000-note
                     // vault laid every row out every frame (0.10 perf).
                     let next = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), NOTE_ROW_HEIGHT));
-                    if !ui.is_rect_visible(next) && !dragging && active != Some(p) && i + 1 < notes.len() {
-                        ui.allocate_exact_size(next.size(), egui::Sense::hover());
+                    let kept = active_at.filter(|a| *a >= i).unwrap_or(notes.len() - 1);
+                    if !ui.is_rect_visible(next) && !dragging && i < kept {
+                        let step = NOTE_ROW_HEIGHT + ui.spacing().item_spacing.y;
+                        let rows = rows_out_of_view(next.top(), step, ui.clip_rect().y_range()).clamp(1, kept - i);
+                        ui.allocate_exact_size(
+                            egui::vec2(next.width(), rows as f32 * step - ui.spacing().item_spacing.y),
+                            egui::Sense::hover(),
+                        );
+                        ui.skip_ahead_auto_ids(rows - 1);
+                        next_row = i + rows;
                         continue;
                     }
                     let r = note_row(ui, ws, p, active, manual, pal);
@@ -1847,4 +1863,25 @@ pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, 
         out.reveal_only = true;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_out_of_view_are_those_before_the_first_visible_one() {
+        let view = egui::Rangef::new(100.0, 500.0);
+        for step in [NOTE_ROW_HEIGHT, NOTE_ROW_HEIGHT + 1.0] {
+            for top in -3_000i16..700 {
+                let top = f32::from(top) * 0.5;
+                let visible = |row: usize| {
+                    let y = top + row as f32 * step;
+                    y + NOTE_ROW_HEIGHT >= view.min && y <= view.max
+                };
+                let want = (0..200).position(visible).unwrap_or(usize::MAX);
+                assert_eq!(rows_out_of_view(top, step, view), want, "{top} {step}");
+            }
+        }
+    }
 }
