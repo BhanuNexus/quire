@@ -97,7 +97,7 @@ impl Speller {
             lang: lang.to_owned(),
             dict,
             scripts: Scripts::of(aff, dic),
-            fold_accents: dic.is_ascii(),
+            fold_accents: has_no_accented_words(dic),
             personal: RwLock::default(),
             cache: LineCache::default(),
         })
@@ -159,11 +159,7 @@ impl Speller {
             near.sort_by_key(|&(d, _)| d);
             near.into_iter().map(|(_, w)| w.to_owned()).collect()
         };
-        let mut from_dict = Vec::new();
-        self.dict.suggester().with_ngram_suggestions(false).suggest(&straight, &mut from_dict);
-        if from_dict.is_empty() {
-            self.dict.suggest(&straight, &mut from_dict);
-        }
+        let mut from_dict = self.suggest_by_edits_else_by_ngrams(&straight);
         rank(&straight, &mut from_dict);
         for s in from_dict {
             if !out.contains(&s) {
@@ -175,6 +171,15 @@ impl Speller {
             for s in &mut out {
                 *s = s.replace('\'', "\u{2019}");
             }
+        }
+        out
+    }
+
+    fn suggest_by_edits_else_by_ngrams(&self, word: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        self.dict.suggester().with_ngram_suggestions(false).suggest(word, &mut out);
+        if out.is_empty() {
+            self.dict.suggest(word, &mut out);
         }
         out
     }
@@ -258,6 +263,10 @@ impl Speller {
     }
 }
 
+fn has_no_accented_words(dic: &str) -> bool {
+    dic.is_ascii()
+}
+
 fn rank(word: &str, suggestions: &mut [String]) {
     let lower = word.to_lowercase();
     let mut letters: Vec<char> = lower.chars().collect();
@@ -269,7 +278,10 @@ fn rank(word: &str, suggestions: &mut [String]) {
         let mut s_letters: Vec<char> = s_lower.chars().collect();
         s_letters.sort_unstable();
         let only_apostrophe_added = s_lower.contains('\'') && s_lower.replace('\'', "") == lower;
-        (!only_apostrophe_added, distance, s_letters != letters, s_lower.chars().next() != first, s.contains([' ', '-']))
+        let has_other_letters = s_letters != letters;
+        let has_other_first_letter = s_lower.chars().next() != first;
+        let is_split = s.contains([' ', '-']);
+        (!only_apostrophe_added, distance, has_other_letters, has_other_first_letter, is_split)
     });
 }
 
@@ -373,7 +385,8 @@ impl Scripts {
         if dic.is_ascii() {
             set.insert(LATIN);
         } else {
-            for line in dic.lines().skip(1) {
+            let entries = dic.lines().skip(1);
+            for line in entries {
                 let word = line.split(['/', '\t', ' ']).next().unwrap_or_default();
                 add(word);
             }
@@ -394,14 +407,21 @@ impl Scripts {
 }
 
 const LATIN: u32 = 0;
+const GREEK: u32 = 1;
+const CYRILLIC: u32 = 2;
+const FIRST_OTHER_SCRIPT: u32 = 0x100;
+
+const fn block_of_128_code_points(cp: u32) -> u32 {
+    cp >> 7
+}
 
 fn script_of(c: char) -> u32 {
     let cp = u32::from(c);
     match cp {
         0..=0x024F | 0x1E00..=0x1EFF | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xAB30..=0xAB6F | 0xFF21..=0xFF5A => LATIN,
-        0x0370..=0x03FF | 0x1F00..=0x1FFF => 1,
-        0x0400..=0x052F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => 2,
-        _ => 0x100 + (cp >> 7),
+        0x0370..=0x03FF | 0x1F00..=0x1FFF => GREEK,
+        0x0400..=0x052F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => CYRILLIC,
+        _ => FIRST_OTHER_SCRIPT + block_of_128_code_points(cp),
     }
 }
 

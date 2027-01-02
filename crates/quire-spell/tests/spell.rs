@@ -12,9 +12,14 @@ use std::time::{Duration, Instant};
 
 use quire_spell::{LineContext, SpellError, Speller, UserDictionary};
 
-fn bad(line: &str) -> Vec<&str> {
+fn after_the_first_line() -> LineContext {
     let mut ctx = LineContext::new();
     ctx.advance("");
+    ctx
+}
+
+fn bad(line: &str) -> Vec<&str> {
+    let mut ctx = after_the_first_line();
     Speller::english().misspellings(line, &mut ctx).into_iter().map(|r| &line[r]).collect()
 }
 
@@ -199,7 +204,7 @@ fn hyphenated_words_check_each_part() {
 }
 
 #[test]
-fn accented_words() {
+fn accented_words_are_checked_without_their_accents() {
     assert_eq!(bad("A naïve café résumé with a façade, also cafe\u{301}."), Vec::<String>::new());
     assert_eq!(bad("A naïvee café"), ["naïvee"]);
 }
@@ -260,6 +265,13 @@ fn context_is_reusable_per_line() {
 }
 
 #[test]
+fn prose_is_checked_and_code_and_link_targets_are_not() {
+    let line = "Some mispeled words, `cde` and [lnk text](https://example.org/pathh).";
+    assert_eq!(bad(line), ["mispeled", "lnk"]);
+    assert_eq!(Speller::english().suggest("mispeled", 3)[0], "misspelled");
+}
+
+#[test]
 fn crlf_lines() {
     assert_eq!(bad_doc("```\r\nwrng\r\n```\r\nwrng\r\n"), ["wrng"]);
 }
@@ -284,7 +296,7 @@ fn user_dictionary_round_trip() {
     loaded.save().unwrap();
     let reloaded = UserDictionary::load(&path).unwrap();
     assert_eq!(reloaded.words().collect::<Vec<_>>(), ["Quire", "anthropo's"]);
-    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
 }
 
 #[test]
@@ -449,8 +461,10 @@ const PROSE: [&str; 10] = [
     "Each recieve operation is idempotent, which makes retries safe even when the network is unreliable.",
 ];
 
+const SANITY_BOUND_FOR_DEBUG_BUILDS: u32 = 15;
+
 fn budget(release: Duration) -> Duration {
-    if cfg!(debug_assertions) { release * 15 } else { release }
+    if cfg!(debug_assertions) { release * SANITY_BOUND_FOR_DEBUG_BUILDS } else { release }
 }
 
 #[test]
@@ -466,17 +480,17 @@ fn dictionary_load_is_fast() {
 #[test]
 fn checking_200_lines_is_fast() {
     let s = Speller::load("en_US").unwrap();
-    let doc: Vec<String> = (0..200).map(|i| format!("{} {i}", PROSE[i % PROSE.len()])).collect();
+    let distinct_lines: Vec<String> = (0..200).map(|i| format!("{} {i}", PROSE[i % PROSE.len()])).collect();
     let start = Instant::now();
     let mut ctx = LineContext::new();
     let mut flagged = 0;
-    for line in &doc {
+    for line in &distinct_lines {
         flagged += s.misspellings(line, &mut ctx).len();
     }
     let cold = start.elapsed();
     let start = Instant::now();
     let mut ctx = LineContext::new();
-    for line in &doc {
+    for line in &distinct_lines {
         s.misspellings(line, &mut ctx);
     }
     let warm = start.elapsed();

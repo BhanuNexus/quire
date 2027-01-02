@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::LineContext;
 
-const GENERATION_SIZE: usize = 2048;
+const LINES_PER_GENERATION: usize = 2048;
 
 #[derive(Debug, Default)]
 pub(crate) struct LineCache {
@@ -81,7 +81,7 @@ impl LineCache {
 
 impl Inner {
     fn insert(&mut self, key: u64, entry: Entry) {
-        if self.current.len() >= GENERATION_SIZE && !self.current.contains_key(&key) {
+        if self.current.len() >= LINES_PER_GENERATION && !self.current.contains_key(&key) {
             self.previous = std::mem::take(&mut self.current);
         }
         self.current.insert(key, entry);
@@ -97,11 +97,11 @@ mod tests {
         let cache = LineCache::default();
         let ctx = LineContext::new();
         let epoch = cache.epoch();
-        for i in 0..GENERATION_SIZE * 3 {
+        for i in 0..LINES_PER_GENERATION * 3 {
             cache.insert(&format!("line {i}"), ctx, ctx, vec![0..4, 5..9], epoch);
         }
-        assert!(cache.len() <= GENERATION_SIZE * 2);
-        let last = format!("line {}", GENERATION_SIZE * 3 - 1);
+        assert!(cache.len() <= LINES_PER_GENERATION * 2);
+        let last = format!("line {}", LINES_PER_GENERATION * 3 - 1);
         assert_eq!(cache.get(&last, ctx).map(|(r, _)| r), Some(vec![0..4, 5..9]));
         let mut other = ctx;
         other.advance("```");
@@ -109,6 +109,6 @@ mod tests {
         cache.clear();
         assert!(cache.get(&last, ctx).is_none());
         cache.insert("stale", ctx, ctx, vec![], epoch);
-        assert!(cache.get("stale", ctx).is_none());
+        assert!(cache.get("stale", ctx).is_none(), "worked out before the clear, so not stored");
     }
 }

@@ -85,8 +85,8 @@ fn scan_dir(dir: &Path, found: &mut Vec<DictionaryInfo>, seen_files: &mut HashSe
             continue;
         }
         let Some(lang) = aff.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
-        let canonical = std::fs::canonicalize(&dic).unwrap_or_else(|_| dic.clone());
-        if !seen_files.insert(canonical) || !seen_langs.insert(lang.clone()) {
+        let behind_symlinks = std::fs::canonicalize(&dic).unwrap_or_else(|_| dic.clone());
+        if !seen_files.insert(behind_symlinks) || !seen_langs.insert(lang.clone()) {
             continue;
         }
         found.push(DictionaryInfo { lang, source: DictionarySource::Files { aff, dic } });
@@ -110,6 +110,8 @@ pub(crate) enum Encoding {
     Unsupported,
 }
 
+const HUNSPELL_DEFAULT_ENCODING: Encoding = Encoding::Latin1;
+
 pub(crate) fn aff_encoding(aff: &[u8]) -> Encoding {
     for line in aff.split(|&b| b == b'\n') {
         let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
@@ -123,7 +125,7 @@ pub(crate) fn aff_encoding(aff: &[u8]) -> Encoding {
             };
         }
     }
-    Encoding::Latin1
+    HUNSPELL_DEFAULT_ENCODING
 }
 
 fn decode(bytes: Vec<u8>, encoding: Encoding) -> Option<String> {
@@ -177,6 +179,7 @@ mod tests {
         assert_eq!(aff_encoding(b"TRY abc\n"), Encoding::Latin1);
         assert_eq!(decode(vec![b'c', b'a', b'f', 0xE9], Encoding::Latin1).as_deref(), Some("café"));
         assert_eq!(decode(vec![0xA4], Encoding::Latin9).as_deref(), Some("€"));
+        assert_eq!(decode("café".into(), Encoding::Latin1).as_deref(), Some("café"), "valid UTF-8 wins over the SET line");
         assert_eq!(decode(vec![0xFF], Encoding::Unsupported), None);
     }
 
