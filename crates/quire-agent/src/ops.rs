@@ -88,7 +88,7 @@ impl AgentStore {
             ChangeOp::Delete => OpKind::Delete,
         };
         for path in c.paths() {
-            let r = crate::store::vault_file(self.vault(), &path)?;
+            let r = crate::vault_path::vault_file(self.vault(), &path)?;
             let (mode, zone) = self.effective(&p.actor, &r.path, op);
             if mode.route(op) == Route::Deny {
                 return Err(WriteError::PermissionDenied { path: r.path, zone, mode });

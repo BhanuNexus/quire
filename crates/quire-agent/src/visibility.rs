@@ -10,7 +10,8 @@ use unicode_normalization::{IsNormalized, is_nfc_quick};
 
 use crate::actor::{Actor, ActorKind};
 use crate::policy::{Mode, OpKind, Policy};
-use crate::store::{Rules, canonical_path, decide_mode};
+use crate::store::{Rules, decide_mode};
+use crate::vault_path::canonical_path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FolderChecks {

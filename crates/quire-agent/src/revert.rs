@@ -272,7 +272,7 @@ impl AgentStore {
         for e in events.iter().rev().filter(|e| e.op == Op::Rename) {
             let (Some(from), Some(to)) = (&e.path, &e.to) else { continue };
             let now_at = renamed.get(to).cloned().unwrap_or_else(|| to.clone());
-            if crate::store::vault_file(vault, from).is_err() || crate::store::vault_file(vault, &now_at).is_err() {
+            if crate::vault_path::vault_file(vault, from).is_err() || crate::vault_path::vault_file(vault, &now_at).is_err() {
                 plan.skipped.push((now_at, BAD_PATH.into()));
                 continue;
             }
@@ -313,7 +313,7 @@ impl AgentStore {
             let here = now_at.get(&path).unwrap_or(&path);
             let mut known_paths = vec![here, &path];
             known_paths.extend(recorded.iter().copied());
-            if crate::store::vault_file(vault, &path).is_err() || crate::store::vault_file(vault, here).is_err() {
+            if crate::vault_path::vault_file(vault, &path).is_err() || crate::vault_path::vault_file(vault, here).is_err() {
                 plan.skipped.push((path, BAD_PATH.into()));
                 continue;
             }
@@ -356,9 +356,9 @@ impl AgentStore {
             let mut e = LedgerEntry::new(actor.clone(), Op::Revert, now).path(&s.path);
             e.batch = Some(batch.clone());
             let r: Result<(), WriteError> = (|| {
-                crate::store::vault_file(&vault, &s.path)?;
+                crate::vault_path::vault_file(&vault, &s.path)?;
                 if let RevertAction::RenameBack { to } = &s.action {
-                    crate::store::vault_file(&vault, to)?;
+                    crate::vault_path::vault_file(&vault, to)?;
                 }
                 match &s.action {
                     RevertAction::Restore { text, from } => {

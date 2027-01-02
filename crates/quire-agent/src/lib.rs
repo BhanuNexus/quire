@@ -27,6 +27,8 @@ mod sessions;
 pub mod shared;
 mod statement;
 mod store;
+mod submit;
+mod vault_path;
 mod visibility;
 pub mod watch;
 
@@ -47,7 +49,8 @@ pub use revert::{RevertAction, RevertPlan, RevertReport, RevertSelector, RevertS
 pub use sessions::{Session, SessionReport};
 pub use shared::{ImportReport, device_label};
 pub use statement::{Statement, StatementId, statements};
-pub use store::{AgentStore, PolicyState, Resolved, canonical_path, resolve_at, resolve_in, vault_file, vault_file_at};
+pub use store::{AgentStore, PolicyState};
+pub use vault_path::{Resolved, canonical_path, resolve_at, resolve_in, vault_file, vault_file_at};
 pub use visibility::{Predicate, Visibility};
 
 #[cfg(test)]

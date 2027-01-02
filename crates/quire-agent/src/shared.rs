@@ -527,7 +527,7 @@ impl AgentStore {
                         e
                     })
             })
-            .filter(|e| [&e.path, &e.to].into_iter().flatten().all(|p| crate::store::vault_file(self.vault(), p).is_ok()))
+            .filter(|e| [&e.path, &e.to].into_iter().flatten().all(|p| crate::vault_path::vault_file(self.vault(), p).is_ok()))
             .collect()
     }
 
@@ -580,7 +580,7 @@ impl AgentStore {
             return None;
         }
         for c in &p.changes {
-            if c.subject().is_none() || c.paths().iter().any(|x| crate::store::vault_file(self.vault(), x).is_err()) {
+            if c.subject().is_none() || c.paths().iter().any(|x| crate::vault_path::vault_file(self.vault(), x).is_err()) {
                 return None;
             }
         }
