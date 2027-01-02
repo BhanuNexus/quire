@@ -58,6 +58,17 @@ impl RevertStep {
     }
 }
 
+impl RevertAction {
+    fn for_review(self) -> Self {
+        match self {
+            Self::Restore { text, from } => Self::Propose { base: from, text },
+            Self::Trash { .. } => Self::ProposeDelete,
+            Self::Undelete { text } => Self::ProposeCreate { text },
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RevertPlan {
     pub events: Vec<LedgerEntry>,
@@ -95,6 +106,9 @@ const fn op_kind(op: Op) -> OpKind {
     }
 }
 
+const MAX_RENAMES_FOLLOWED: usize = 16;
+const VERSIONS_TO_SEARCH: usize = 200;
+
 const BAD_PATH: &str = "the path isn't one Quire may write (hidden, outside the vault, or not a vault path)";
 
 const BEFORE_GONE: &str = "the version before the change isn't in history any more";
@@ -116,7 +130,13 @@ fn merge_keep_mine(base: &str, mine: &str, theirs: &str) -> String {
     out
 }
 
-fn undo_chain(start: &str, changes: &[(String, String)], force: bool) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnOverlap {
+    GiveUp,
+    KeepTextAsItIs,
+}
+
+fn undo_newest_first(start: &str, changes: &[(String, String)], on_overlap: OnOverlap) -> Option<String> {
     let mut text = start.to_string();
     for (before, after) in changes.iter().rev() {
         if text == *after {
@@ -126,7 +146,7 @@ fn undo_chain(start: &str, changes: &[(String, String)], force: bool) -> Option<
         let m = quire_text::merge::merge3(after, &text, before);
         text = if m.is_clean() {
             m.text
-        } else if force {
+        } else if on_overlap == OnOverlap::KeepTextAsItIs {
             merge_keep_mine(after, &text, before)
         } else {
             return None;
@@ -147,7 +167,7 @@ impl AgentStore {
                 return Some(text);
             }
             if let Some(h) = hash {
-                for s in hist.iter().take(200) {
+                for s in hist.iter().take(VERSIONS_TO_SEARCH) {
                     if let Ok(text) = self.vault().read_snapshot(s)
                         && ContentHash::of(&text) == *h
                     {
@@ -186,7 +206,7 @@ impl AgentStore {
             .collect()
     }
 
-    fn plan_note(&self, where_: &[&NotePath], evs: &[&LedgerEntry], current: Option<String>) -> Result<Option<RevertAction>, String> {
+    fn plan_note(&self, known_paths: &[&NotePath], evs: &[&LedgerEntry], current: Option<String>) -> Result<Option<RevertAction>, String> {
         let (Some(first), Some(last)) = (evs.first(), evs.last()) else { return Ok(None) };
         let created = creates(first);
         let deleted = deletes(last) && evs.len() > usize::from(created);
@@ -196,23 +216,23 @@ impl AgentStore {
         let middle = &evs[usize::from(created)..evs.len() - usize::from(deleted)];
         let mut changes = Vec::with_capacity(middle.len());
         for e in middle {
-            let before = self.version(where_, e.snap_before, e.before.as_ref()).ok_or(BEFORE_GONE)?;
-            let after = self.version(where_, e.snap_after, e.after.as_ref()).ok_or(AFTER_GONE)?;
+            let before = self.version(known_paths, e.snap_before, e.before.as_ref()).ok_or(BEFORE_GONE)?;
+            let after = self.version(known_paths, e.snap_after, e.after.as_ref()).ok_or(AFTER_GONE)?;
             changes.push((before, after));
         }
         if deleted {
             if current.is_some() {
                 return Err("a note with that name exists again".into());
             }
-            let gone = self.version(where_, last.snap_before, last.before.as_ref()).ok_or(BEFORE_GONE)?;
-            let text = undo_chain(&gone, &changes, false).or_else(|| undo_chain(&gone, &changes, true)).unwrap_or(gone);
+            let gone = self.version(known_paths, last.snap_before, last.before.as_ref()).ok_or(BEFORE_GONE)?;
+            let text = undo_newest_first(&gone, &changes, OnOverlap::KeepTextAsItIs).unwrap_or(gone);
             return Ok(Some(RevertAction::Undelete { text }));
         }
         let Some(current) = current else { return Err("it was deleted since".into()) };
         if created {
-            let made = self.version(where_, first.snap_after, first.after.as_ref());
-            let rest = undo_chain(&current, &changes, false);
-            return Ok(Some(match (made, rest) {
+            let as_created = self.version(known_paths, first.snap_after, first.after.as_ref());
+            let without_later_agent_edits = undo_newest_first(&current, &changes, OnOverlap::GiveUp);
+            return Ok(Some(match (as_created, without_later_agent_edits) {
                 (Some(m), Some(r)) if m == r => RevertAction::Trash { was: ContentHash::of(&current) },
                 _ => RevertAction::ProposeDelete,
             }));
@@ -221,12 +241,12 @@ impl AgentStore {
         if current == *first_before {
             return Ok(None);
         }
-        match undo_chain(&current, &changes, false) {
+        match undo_newest_first(&current, &changes, OnOverlap::GiveUp) {
             Some(text) if text == current => Ok(None),
             Some(text) => Ok(Some(RevertAction::Restore { text, from: current })),
             None => {
                 let base = changes.last().map_or_default(|(_, a)| a.clone());
-                let text = undo_chain(&base, &changes, true).unwrap_or_else(|| first_before.clone());
+                let text = undo_newest_first(&base, &changes, OnOverlap::KeepTextAsItIs).unwrap_or_else(|| first_before.clone());
                 Ok(Some(RevertAction::Propose { base, text }))
             }
         }
@@ -273,7 +293,7 @@ impl AgentStore {
         }
         let home = |p: &NotePath| -> NotePath {
             let mut p = p.clone();
-            for _ in 0..16 {
+            for _ in 0..MAX_RENAMES_FOLLOWED {
                 match renamed.get(&p) {
                     Some(next) if *next != p => p = next.clone(),
                     _ => break,
@@ -291,26 +311,17 @@ impl AgentStore {
         for (path, evs) in by_path {
             let recorded: Vec<&NotePath> = evs.iter().filter_map(|e| e.path.as_ref()).collect();
             let here = now_at.get(&path).unwrap_or(&path);
-            let mut where_ = vec![here, &path];
-            where_.extend(recorded.iter().copied());
+            let mut known_paths = vec![here, &path];
+            known_paths.extend(recorded.iter().copied());
             if crate::store::vault_file(vault, &path).is_err() || crate::store::vault_file(vault, here).is_err() {
                 plan.skipped.push((path, BAD_PATH.into()));
                 continue;
             }
             let current = vault.read(here).ok();
             let direct = self.may_undo_directly(&path, &evs);
-            match self.plan_note(&where_, &evs, current) {
+            match self.plan_note(&known_paths, &evs, current) {
                 Ok(Some(action)) => {
-                    let action = if direct {
-                        action
-                    } else {
-                        match action {
-                            RevertAction::Restore { text, from } => RevertAction::Propose { base: from, text },
-                            RevertAction::Trash { .. } => RevertAction::ProposeDelete,
-                            RevertAction::Undelete { text } => RevertAction::ProposeCreate { text },
-                            other => other,
-                        }
-                    };
+                    let action = if direct { action } else { action.for_review() };
                     plan.steps.push(RevertStep { path, action });
                 }
                 Ok(None) => {}

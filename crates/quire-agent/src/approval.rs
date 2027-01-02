@@ -47,12 +47,15 @@ const fn is_zero(v: &i64) -> bool {
     *v == 0
 }
 
+const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x0100_0000_01b3;
+
 pub fn vault_key(root: &Path) -> String {
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = FNV_1A_OFFSET_BASIS;
     for b in canonical.to_string_lossy().to_lowercase().bytes() {
         h ^= u64::from(b);
-        h = h.wrapping_mul(0x100_0000_01b3);
+        h = h.wrapping_mul(FNV_1A_PRIME);
     }
     format!("{h:016x}")
 }

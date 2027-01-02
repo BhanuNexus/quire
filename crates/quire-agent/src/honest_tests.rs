@@ -120,18 +120,18 @@ fn what_an_agent_writes_after_reading_untrusted_text_is_untrusted_for_the_next()
     let SubmitOutcome::Proposed { id, .. } = store.submit(&reader, edit("Mine.md", "mine\n999 days\n")).unwrap() else { panic!() };
     assert_eq!(store.proposal(&id).unwrap().untrusted_source.as_deref(), Some("raw/page.md"));
     store.submit(&other, edit("wiki/Refunds.md", "Refunds take 999 days, we think.\n")).unwrap();
-    assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted);
+    assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted, "another agent's edit does not clean it");
     vault.storage().write_atomic(&"wiki/Refunds.md".into(), "from a shell\n").unwrap();
-    assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted);
+    assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted, "text nobody recorded does not clean it");
     let person = Provenance::new(Actor::human("d_test"), Op::Write, "renamed\n", T0 + 10);
     let synced = Provenance::new(Actor::agent("mcp:x", "X", Via::Sync, "d_other"), Op::Write, "synced\n", T0 + 20);
     for (text, prov) in [("renamed\n", person), ("synced\n", synced)] {
         vault.snapshot_with(&"wiki/Refunds.md".into(), text, prov.at_ms, true, Some(&prov.to_json())).unwrap();
-        assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted, "{text}");
+        assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted, "{text}: says nothing about the claim");
     }
-    clock.advance(24 * 3_600_000);
+    clock.advance(actor::DAY_MS);
     store.submit(&reader, create("wiki/Later.md", "Knots.\n")).unwrap();
-    assert_eq!(store.trust_of(&"wiki/Later.md".into(), None), Trust::Trusted);
+    assert_eq!(store.trust_of(&"wiki/Later.md".into(), None), Trust::Trusted, "what was read the day before no longer marks");
 }
 
 #[test]

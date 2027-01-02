@@ -182,7 +182,8 @@ impl Rules {
     fn allows_as(&self, path: &str, tags: &[String], unverified: bool) -> bool {
         let segs: Vec<&str> = path.split('/').collect();
         let (name, folders) = segs.split_last().map(|(n, f)| (*n, f)).unwrap();
-        if folders.iter().any(|s| s.starts_with('.')) {
+        let in_hidden_folder = folders.iter().any(|s| s.starts_with('.'));
+        if in_hidden_folder {
             return false;
         }
         if name.to_lowercase().ends_with(".qenc") || name == "quire-lock.json" || name == "quire-lock.unlocking.json" {
@@ -200,12 +201,19 @@ impl Rules {
     }
 }
 
-struct As<'a>(&'a Rules, bool);
+struct ForClient<'a> {
+    rules: &'a Rules,
+    unverified: bool,
+}
 
-impl ReadRules for As<'_> {
+impl ReadRules for ForClient<'_> {
     fn allows(&self, path: &str, tags: &[String]) -> bool {
-        self.0.allows_as(path, tags, self.1)
+        self.rules.allows_as(path, tags, self.unverified)
     }
+}
+
+fn zones_of_a_file_without_any() -> Vec<(String, Mode)> {
+    vec![("wiki/".into(), Mode::Direct), ("raw/".into(), Mode::CreateOnly)]
 }
 
 fn generate_policy(rng: &mut Rng) -> (String, PolicyRules) {
@@ -228,7 +236,7 @@ fn generate_policy(rng: &mut Rng) -> (String, PolicyRules) {
         zones.push((pattern.to_string(), mode(m)));
     }
     if zones.is_empty() {
-        zones = vec![("wiki/".into(), Mode::Direct), ("raw/".into(), Mode::CreateOnly)];
+        zones = zones_of_a_file_without_any();
     }
     let revoked = rng.chance(5);
     let allow_folders: Option<Vec<String>> =
@@ -314,12 +322,12 @@ fn store(case: &Case, state: &std::path::Path) -> AgentStore {
 }
 
 fn store_with(case: &Case, policies: &[String], state: &std::path::Path) -> AgentStore {
-    let mut files: Vec<(&str, &str)> = case.files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
-    files.sort_by_key(|(p, _)| {
-        let key = p.rsplit('/').next().is_some_and(|n| n.starts_with("quire-lock"));
-        (key, std::cmp::Reverse(p.matches('/').count()))
+    let mut key_files_last: Vec<(&str, &str)> = case.files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    key_files_last.sort_by_key(|(p, _)| {
+        let is_key_file = p.rsplit('/').next().is_some_and(|n| n.starts_with("quire-lock"));
+        (is_key_file, std::cmp::Reverse(p.matches('/').count()))
     });
-    let vault = Vault::in_memory(&files);
+    let vault = Vault::in_memory(&key_files_last);
     let store = AgentStore::open(&vault, DeviceInfo { id: "d_rules".into(), name: "t".into() }, FixedClock::new(1_793_577_600_000));
     store.set_state_dir(Some(state.to_path_buf()));
     store.write_policy(&policies[0]).unwrap_or_else(|e| panic!("{e}\n{}", policies[0]));
@@ -368,14 +376,14 @@ fn the_read_rules_are_what_effective_mode_does() {
         };
         unapproved += usize::from(case.policies.len() > 1);
         unverified_cases += usize::from(unverified);
-        let reference = As(&case.rules, unverified);
+        let reference = ForClient { rules: &case.rules, unverified };
         let policy = case.policies.join("--- (not approved above, approved below)\n");
-        let eager = store.visibility(&actor, all_folders());
-        let lazy = store.visibility(&actor, []);
+        let with_folders_given = store.visibility(&actor, all_folders());
+        let finding_folders = store.visibility(&actor, []);
         for (path, tags) in &case.paths {
             let want = reference.allows(path, tags);
             let got = store.effective_mode(&actor, &NotePath::new(path.as_str()), OpKind::Read) != Mode::Deny;
-            for (how, vis) in [("given the folders", &eager), ("finding the folders", &lazy)] {
+            for (how, vis) in [("given the folders", &with_folders_given), ("finding the folders", &finding_folders)] {
                 let seen = ReadRules::allows(vis, path, tags);
                 assert_eq!(
                     seen,
@@ -402,11 +410,14 @@ fn the_read_rules_are_what_effective_mode_does() {
             hidden += usize::from(!got);
         }
     }
-    assert!(shown > checked / 10 && hidden > checked / 10, "{checked} paths: {shown} readable, {hidden} hidden");
+    assert!(
+        shown > checked / 10 && hidden > checked / 10,
+        "too few of one answer to prove anything: {checked} paths: {shown} readable, {hidden} hidden"
+    );
     assert!(unapproved > 20 && unverified_cases > 50, "{unapproved} cases with an unapproved policy, {unverified_cases} unverified");
 }
 
-fn other_writes(policy: &str) -> String {
+fn with_other_modes_that_hide_nothing(policy: &str) -> String {
     policy
         .lines()
         .map(|l| {
@@ -440,7 +451,7 @@ fn equal_fingerprints_give_equal_answers() {
     probes.dedup();
     let mut groups: BTreeMap<[u8; 32], Vec<(String, Visibility)>> = BTreeMap::new();
     for (i, case) in cases.iter().enumerate() {
-        for policies in [case.policies.clone(), case.policies.iter().map(|p| other_writes(p)).collect()] {
+        for policies in [case.policies.clone(), case.policies.iter().map(|p| with_other_modes_that_hide_nothing(p)).collect()] {
             let store = store_with(case, &policies, state.path());
             let policy = policies.join("--- (not approved above, approved below)\n");
             for actor in &actors {
@@ -463,8 +474,8 @@ fn equal_fingerprints_give_equal_answers() {
             }
         }
     }
-    assert!(shared > 100, "only {shared} callers shared a fingerprint");
-    assert!(groups.len() > 60, "only {} fingerprints", groups.len());
+    assert!(shared > 100, "only {shared} callers shared a fingerprint: write modes must not change it");
+    assert!(groups.len() > 60, "only {} fingerprints: different read rules collapse into one", groups.len());
 }
 
 #[test]
@@ -491,7 +502,7 @@ fn a_folder_locked_by_another_handle_hides_from_the_next_visibility() {
     let lazy = store.visibility(&actor, []);
     assert_eq!(shown(&lazy), 1, "a folder not named up front is checked when a path in it is asked about");
     std::fs::rename(root.join("Work/quire-lock.json"), root.join("Work/quire-lock.unlocking.json")).unwrap();
-    assert_eq!(shown(&store.visibility(&actor, ["Work"])), 1);
+    assert_eq!(shown(&store.visibility(&actor, ["Work"])), 1, "still hidden while the folder is being unlocked");
     std::fs::remove_file(root.join("Work/quire-lock.unlocking.json")).unwrap();
     assert_eq!(shown(&store.visibility(&actor, ["Work"])), 3, "unlocked, they show again");
 }

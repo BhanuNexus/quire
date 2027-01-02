@@ -38,7 +38,7 @@ fn agent() -> Actor {
     Actor::agent("oauth:claude.ai", "Claude", Via::McpHttp, "d_server")
 }
 
-fn carry(from: &Dev, to: &Dev) {
+fn sync_shared_files_of(from: &Dev, to: &Dev) {
     let id = &from.store.device().id;
     let (a, b) = (from.vault.storage(), to.vault.storage());
     let dev_file = NotePath::new(format!("{DEVICES_DIR}/{id}.json"));
@@ -62,8 +62,8 @@ fn carry(from: &Dev, to: &Dev) {
 fn exchange(x: &Dev, y: &Dev) {
     x.store.export_shared();
     y.store.export_shared();
-    carry(x, y);
-    carry(y, x);
+    sync_shared_files_of(x, y);
+    sync_shared_files_of(y, x);
     x.store.import_shared();
     y.store.import_shared();
 }
@@ -95,17 +95,17 @@ fn outcome(d: &Dev, id: &ProposalId) -> (ProposalStatus, Vec<Option<ChangeState>
 fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
-    carry(&s, &d);
-    assert_eq!(d.store.proposals(&ProposalFilter::pending()), []);
+    sync_shared_files_of(&s, &d);
+    assert_eq!(d.store.proposals(&ProposalFilter::pending()), [], "nothing leaves a device that exports nothing");
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     let r = d.store.import_shared();
     assert_eq!(r.added, 1, "{r:?}");
     let pending = d.store.proposals(&ProposalFilter::pending());
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].from_device, Some(("d_server".into(), "home server".into())));
     assert_eq!(d.store.device_names().get("d_server").map(String::as_str), Some("home server"));
-    assert!(!d.store.import_shared().changed_anything());
+    assert!(!d.store.import_shared().changed_anything(), "importing again changes nothing");
 
     let path = NotePath::new("Launch.md");
     let hunks = d.store.review(&id, &path, NOTE).hunks;
@@ -120,13 +120,13 @@ fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     assert_eq!(outcome(&d, &id).0, ProposalStatus::PartiallyApplied);
 
     d.store.export_shared();
-    carry(&d, &s);
+    sync_shared_files_of(&d, &s);
     let r = s.store.import_shared();
     assert_eq!((r.decided, r.settled), (1, 1), "{r:?}");
     assert_eq!(outcome(&s, &id), outcome(&d, &id));
     assert_eq!(read(&s, "Launch.md"), NOTE, "never applied by the import");
     assert_eq!(s.store.proposals(&ProposalFilter::pending()), []);
-    assert!(!s.store.import_shared().changed_anything());
+    assert!(!s.store.import_shared().changed_anything(), "taking the decisions in again changes nothing");
 
     let p = s.store.archived_proposals().into_iter().find(|p| p.id == id).unwrap();
     assert!(p.changes[0].decided.iter().any(|x| x.action == HunkAction::Rejected && x.new == ["bring snacks and water."]), "{p:?}");
@@ -135,7 +135,7 @@ fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     assert!(desk_log.iter().any(|e| e.op == Op::Propose && e.actor.device == "d_server"), "{desk_log:?}");
     s.store.export_shared();
     d.store.export_shared();
-    carry(&d, &s);
+    sync_shared_files_of(&d, &s);
     let srv_log = s.store.log(&LedgerQuery::default());
     assert!(srv_log.iter().any(|e| e.op == Op::Accept && e.actor.device == "d_desk"), "{srv_log:?}");
     assert!(srv_log.iter().all(|e| e.op != Op::Read));
@@ -174,7 +174,7 @@ fn both_devices_deciding_at_once_converge_and_apply_text_once() {
     exchange(&s, &d);
     assert_eq!(outcome(&s, &id), outcome(&d, &id));
     let merged = quire_text::merge::merge3(NOTE, &read(&d, "Launch.md"), &read(&s, "Launch.md"));
-    assert_eq!(merged.text.matches("and water").count(), 1, "{}", merged.text);
+    assert_eq!(merged.text.matches("and water").count(), 1, "taken once: {}", merged.text);
     for x in [&s, &d] {
         x.vault.write(&path, &merged.text).unwrap();
         assert!(x.store.review(&id, &path, &merged.text).hunks.iter().all(|h| !h.new_lines.concat().contains("water")));
@@ -206,7 +206,7 @@ fn a_rejection_on_the_desktop_holds_when_the_server_agent_rewrites_around_it() {
     assert!(desk.iter().any(|l| l.contains("evening")), "the new suggestion reaches the desktop: {desk:?}");
     s.clock.advance(1_000);
     propose(&s, "# Launch\nThe venue is booked for Friday evening.\nWe ship on Monday.\nBring a first-aid kit.\nSee the checklist.\n");
-    assert!(shown(&s).iter().any(|l| l.contains("first-aid")));
+    assert!(shown(&s).iter().any(|l| l.contains("first-aid")), "something else at the same place is asked about");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_run_on_the_server_is_undone_on_the_desktop_keeping_human_edits() {
     d.vault.write(&NotePath::new("wiki/Plan.md"), "# Plan\nONE\ntwo\nTHREE\nfour, mine\n").unwrap();
     assert!(d.vault.history(&NotePath::new("wiki/Plan.md")).is_empty(), "no local versions to undo from");
     let sel = RevertSelector { run: Some(run), ..RevertSelector::default() };
-    assert_eq!(d.store.revert_plan(&sel).steps, []);
+    assert_eq!(d.store.revert_plan(&sel).steps, [], "the server's run hasn't arrived yet");
     exchange(&s, &d);
     let plan = d.store.revert_plan(&sel);
     assert_eq!(plan.events.len(), 2, "{plan:?}");
@@ -251,7 +251,7 @@ fn a_run_on_the_server_is_undone_on_the_desktop_keeping_human_edits() {
     let plan = d.store.revert_plan(&RevertSelector { run: Some(run), ..RevertSelector::default() });
     let report = d.store.revert_apply(&plan, "Undo");
     assert!(report.proposal.is_some(), "{report:?}");
-    assert_eq!(read(&d, "wiki/Plan.md"), "# Plan\nONE, then mine\ntwo\nthree\nfour\n");
+    assert_eq!(read(&d, "wiki/Plan.md"), "# Plan\nONE, then mine\ntwo\nthree\nfour\n", "the note is left alone");
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn files_from_newer_versions_and_bad_names_are_left_alone() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     let file = NotePath::new(format!("{PROPOSALS_DIR}/d_server/{id}.json"));
     let mut v: serde_json::Value = serde_json::from_slice(&d.vault.storage().read_bytes(&file).unwrap()).unwrap();
     v["format"] = 2.into();
@@ -293,7 +293,7 @@ fn big_proposals_are_packed_and_old_history_leaves() {
     let bytes = s.vault.storage().read_bytes(&file).unwrap();
     assert!(bytes.len() < 64 * 1024, "packed: {} bytes", bytes.len());
     assert!(String::from_utf8_lossy(&bytes).contains("\"packed\""));
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     assert_eq!(d.store.import_shared().added, 1);
     assert_eq!(d.store.review(&id, &"Big.md".into(), &big_note).hunks.len(), 1);
 
@@ -311,7 +311,10 @@ fn big_proposals_are_packed_and_old_history_leaves() {
     proposal::ProposalStore::new(s.vault.clone()).save(&big).unwrap();
     let huge_id = big.id;
     s.store.export_shared();
-    assert!(!s.vault.storage().exists(&NotePath::new(format!("{PROPOSALS_DIR}/d_server/{huge_id}.json"))));
+    assert!(
+        !s.vault.storage().exists(&NotePath::new(format!("{PROPOSALS_DIR}/d_server/{huge_id}.json"))),
+        "too big to share: it stays on its device"
+    );
     for f in s.vault.storage().list_under(&format!("{PROPOSALS_DIR}/d_server")).unwrap() {
         assert!(s.vault.storage().read_bytes(&f).unwrap().len() <= shared::MAX_FILE);
     }
@@ -319,10 +322,10 @@ fn big_proposals_are_packed_and_old_history_leaves() {
     s.store.resolve_proposal(&id, false, &|_| false);
     s.store.export_shared();
     assert!(s.vault.storage().exists(&file), "resolved recently: still shared");
-    s.clock.advance(31 * 86_400_000);
+    s.clock.advance(31 * actor::DAY_MS);
     s.store.export_shared();
-    assert!(!s.vault.storage().exists(&file));
-    s.clock.advance(80 * 86_400_000);
+    assert!(!s.vault.storage().exists(&file), "resolved more than 30 days ago");
+    s.clock.advance(80 * actor::DAY_MS);
     s.store.record(&LedgerEntry::new(agent(), Op::Read, s.store.now_ms()).path(&"Big.md".into()));
     s.store.record(&LedgerEntry::new(agent(), Op::Propose, s.store.now_ms()).path(&"Big.md".into()));
     s.store.export_shared();
@@ -343,7 +346,7 @@ fn a_proposal_amended_after_the_desktop_resolved_it_comes_back() {
     s.clock.advance(10_000);
     propose(&s, &format!("{AGENT}And a new line.\n"));
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     d.store.import_shared();
     let back = d.store.review(&id, &path, NOTE).hunks;
     let lines: Vec<String> = back.iter().map(|h| h.new_lines.concat()).collect();
@@ -372,10 +375,9 @@ fn a_rejection_holds_when_the_agent_suggests_it_again_in_a_new_run() {
     let shown: Vec<String> = s.store.review(&second, &path, &now).hunks.iter().map(|h| h.new_lines.concat()).collect();
     assert_eq!(shown, ["Ask about parking.\n"], "only what is new");
     s.clock.advance(60_000);
-    let third = propose(&s, &now.replace("Bring snacks.", "Bring snacks and water."));
-    let _ = third;
+    propose(&s, &now.replace("Bring snacks.", "Bring snacks and water."));
     let waiting: Vec<_> = s.store.proposals(&ProposalFilter::pending()).into_iter().filter(|p| p.files.contains(&path)).collect();
-    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting.len(), 1, "only the rejected line again is settled at once: {waiting:?}");
 }
 
 fn forge(d: &Dev, dev: &str, name: &str, lines: &[LedgerEntry], texts: &[&str]) {
@@ -447,7 +449,7 @@ fn forged_ledger_lines_never_write_hidden_absolute_or_other_devices_paths() {
         .storage()
         .write_atomic(&NotePath::new(format!("{DEVICES_DIR}/d_evil2.json")), "{\"format\":1,\"id\":\"d_server\",\"name\":\"Evil\"}")
         .unwrap();
-    assert_eq!(d.store.device_names().get("d_server").map(String::as_str), Some("home server"));
+    assert_eq!(d.store.device_names().get("d_server").map(String::as_str), Some("home server"), "no device takes another's id");
     assert_eq!(d.store.device_names().get("d_evil").map(String::as_str), Some("home server"), "the evil device calls itself that");
     assert!(d.store.device_label("d_evil").contains("self-reported") && d.store.device_label("d_evil").contains("d_evil"));
     d.vault
@@ -467,12 +469,15 @@ fn another_devices_agent_change_to_a_persons_note_is_undone_only_by_review() {
     assert!(matches!(plan.steps.as_slice(), [RevertStep { action: RevertAction::ProposeCreate { .. }, .. }]), "{plan:?}");
     let report = d.store.revert_apply(&plan, "Undo");
     assert!(report.proposal.is_some() && report.applied == 0, "{report:?}");
-    assert!(!d.vault.storage().exists(&NotePath::new("Notes/Planted.md")));
+    assert!(!d.vault.storage().exists(&NotePath::new("Notes/Planted.md")), "only suggested");
     let mut job = forged_delete("d_evil", "Notes/Job.md", payload, &RunId::new(T0 + 4));
     job.actor = Actor::job("revert", "d_evil");
     forge(&d, "d_evil", "home server", &[job], &[payload]);
     let plan = d.store.revert_plan(&RevertSelector { run: Some(RunId::new(T0 + 4)), ..RevertSelector::default() });
-    assert!(plan.steps.iter().all(|x| matches!(x.action, RevertAction::ProposeCreate { .. })), "{plan:?}");
+    assert!(
+        plan.steps.iter().all(|x| matches!(x.action, RevertAction::ProposeCreate { .. })),
+        "another device's job gets no more than an agent: {plan:?}"
+    );
 }
 
 #[test]
@@ -480,7 +485,7 @@ fn mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     let file = NotePath::new(format!("{PROPOSALS_DIR}/d_server/{id}.json"));
     let good: serde_json::Value = serde_json::from_slice(&d.vault.storage().read_bytes(&file).unwrap()).unwrap();
     for (field, value) in [
@@ -502,11 +507,11 @@ fn mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in() {
     d.vault.storage().write_bytes_atomic(&file, &serde_json::to_vec(&v).unwrap()).unwrap();
     assert_eq!(d.store.import_shared().added, 1);
     let p = d.store.proposal(&id).unwrap();
-    assert_eq!(p.trust, Trust::Untrusted, "{p:?}");
+    assert_eq!(p.trust, Trust::Untrusted, "a source in raw/ lowers it: {p:?}");
     let mut m = d.store.proposal(&id).unwrap();
     m.changes[0].path = Some(".obsidian/app.json".into());
     proposal::ProposalStore::new(d.vault.clone()).save(&m).unwrap();
-    assert!(d.store.resolve_change(&id, &".obsidian/app.json".into(), true).is_err());
+    assert!(d.store.resolve_change(&id, &".obsidian/app.json".into(), true).is_err(), "accepting checks the path again");
     assert!(!d.vault.storage().exists(&NotePath::new(".obsidian/app.json")));
 }
 
@@ -528,7 +533,7 @@ fn a_suggestion_settled_by_another_device_says_so_and_can_be_reopened() {
     let path = NotePath::new("Launch.md");
     assert_eq!(s.store.review(&id, &path, NOTE).hunks.len(), 2);
     exchange(&s, &d);
-    assert_eq!(outcome(&s, &id).0, ProposalStatus::Pending);
+    assert_eq!(outcome(&s, &id).0, ProposalStatus::Pending, "the same decisions arriving again don't settle it");
     assert_eq!(s.store.review(&id, &path, NOTE).hunks.len(), 2);
     s.store.resolve_proposal(&id, true, &|_| false);
     assert_eq!(outcome(&s, &id).0, ProposalStatus::Applied);

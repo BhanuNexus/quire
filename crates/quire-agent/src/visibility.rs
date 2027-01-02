@@ -12,6 +12,12 @@ use crate::actor::{Actor, ActorKind};
 use crate::policy::{Mode, OpKind, Policy};
 use crate::store::{Rules, canonical_path, decide_mode};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderChecks {
+    AskStorage,
+    OnlyKnown,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Folder {
     Plain,
@@ -92,14 +98,14 @@ impl Visibility {
     }
 
     pub fn allows_known(&self, path: &NotePath, tags: &[String]) -> Option<bool> {
-        self.decide_with(path, tags, OpKind::Read, false).map(|m| m != Mode::Deny)
+        self.decide_with(path, tags, OpKind::Read, FolderChecks::OnlyKnown).map(|m| m != Mode::Deny)
     }
 
     fn decide(&self, path: &NotePath, tags: &[String], op: OpKind) -> Mode {
-        self.decide_with(path, tags, op, true).unwrap_or(Mode::Deny)
+        self.decide_with(path, tags, op, FolderChecks::AskStorage).unwrap_or(Mode::Deny)
     }
 
-    fn decide_with(&self, path: &NotePath, tags: &[String], op: OpKind, storage: bool) -> Option<Mode> {
+    fn decide_with(&self, path: &NotePath, tags: &[String], op: OpKind, checks: FolderChecks) -> Option<Mode> {
         let Some(rules) = &self.rules else { return Some(Mode::Direct) };
         let named = path.as_str();
         let canonical;
@@ -115,7 +121,7 @@ impl Visibility {
         };
         let hidden = match p.rsplit_once('/') {
             None => false,
-            Some((f, _)) if storage => self.folder(f) != Folder::Plain,
+            Some((f, _)) if checks == FolderChecks::AskStorage => self.folder(f) != Folder::Plain,
             Some((f, _)) => self.known_folder(f)? != Folder::Plain,
         };
         Some(decide_mode(rules, &self.actor, p, hidden, &|| tags.to_vec(), op))
@@ -132,8 +138,8 @@ impl Visibility {
     pub fn predicate(self: &Arc<Self>) -> Predicate {
         let me = Arc::clone(self);
         Arc::new(
-            move |p: &NotePath, tags: &[String], storage: bool| {
-                if storage { Some(me.allows_with_tags(p, tags)) } else { me.allows_known(p, tags) }
+            move |p: &NotePath, tags: &[String], may_ask_storage: bool| {
+                if may_ask_storage { Some(me.allows_with_tags(p, tags)) } else { me.allows_known(p, tags) }
             },
         )
     }
@@ -207,7 +213,7 @@ impl Visibility {
     }
 }
 
-const fn hides(m: Mode) -> &'static str {
+const fn read_answer(m: Mode) -> &'static str {
     if matches!(m, Mode::Deny) { "deny" } else { "read" }
 }
 
@@ -216,15 +222,15 @@ fn policy_lines(text: &mut String, pol: &Policy, actor: &Actor) {
         text.write_fmt(args).expect("a String takes any text");
         text.push('\n');
     };
-    line(format_args!("policy default {} ai_off {}", hides(pol.default), pol.ai_off()));
+    line(format_args!("policy default {} ai_off {}", read_answer(pol.default), pol.ai_off()));
     for z in &pol.zones {
-        line(format_args!("zone {:?} {}", z.path, hides(z.mode)));
+        line(format_args!("zone {:?} {}", z.path, read_answer(z.mode)));
     }
     let key = actor.policy_key();
     if let Some(c) = pol.clients.get(key) {
-        line(format_args!("entry {key:?} default {:?}", c.default.map(hides)));
+        line(format_args!("entry {key:?} default {:?}", c.default.map(read_answer)));
         for (p, m) in &c.zones {
-            line(format_args!("entry zone {p:?} {}", hides(*m)));
+            line(format_args!("entry zone {p:?} {}", read_answer(*m)));
         }
     }
     if let Some(c) = pol.client(&actor.id) {

@@ -8,7 +8,7 @@ use base64::Engine as _;
 use quire_vault::{ContentHash, NotePath};
 use serde::{Deserialize, Serialize};
 
-use crate::actor::{Op, Other};
+use crate::actor::{DAY_MS, Op, Other};
 use crate::ids::ProposalId;
 use crate::ledger::{LEDGER_DIR, LedgerEntry, LedgerQuery};
 use crate::proposal::{ChangeOp, ChangeState, HunkAction, HunkDecision, PROPOSAL_FORMAT, Proposal, ProposalStatus, ProposalStore};
@@ -27,11 +27,15 @@ pub const SHARED_FORMAT: u32 = 1;
 pub const PACK_ABOVE: usize = 256 * 1024;
 pub const MAX_FILE: usize = 4 * 1024 * 1024;
 pub const MAX_TEXT: usize = 256 * 1024;
-pub const KEEP_RESOLVED_MS: i64 = 30 * 86_400_000;
-const TEXT_DAYS: i64 = 35;
+pub const KEEP_RESOLVED_MS: i64 = 30 * DAY_MS;
+const SHARE_TEXTS_MS: i64 = 35 * DAY_MS;
+const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+const DEVICE_ID_MAX_CHARS: usize = 64;
+const DEVICE_NAME_MAX_CHARS: usize = 64;
+const SHORT_DEVICE_ID_CHARS: usize = 10;
 
 pub fn valid_device(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    !id.is_empty() && id.len() <= DEVICE_ID_MAX_CHARS && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub(crate) fn month_of(at_ms: i64) -> String {
@@ -62,7 +66,7 @@ pub(crate) fn gzip_b64(bytes: &[u8]) -> String {
 fn gunzip_b64(s: &str) -> Option<Vec<u8>> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(s).ok()?;
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(bytes.as_slice()).take(64 * 1024 * 1024).read_to_end(&mut out).ok()?;
+    flate2::read::GzDecoder::new(bytes.as_slice()).take(MAX_UNPACKED).read_to_end(&mut out).ok()?;
     Some(out)
 }
 
@@ -419,7 +423,7 @@ impl AgentStore {
             files.insert(m.clone(), text);
         }
         let mut changed: BTreeSet<String> = BTreeSet::new();
-        let since = now - TEXT_DAYS * 86_400_000;
+        let since = now - SHARE_TEXTS_MS;
         for e in self.ledger().read(&LedgerQuery { since: Some(since), ..LedgerQuery::default() }) {
             if !matches!(e.op, Op::Write | Op::Create | Op::Delete | Op::Revert | Op::Accept | Op::Observe) {
                 continue;
@@ -839,14 +843,14 @@ pub const SETTLED_BY: &str = "settled_by";
 pub const REOPENED_AT: &str = "reopened_at";
 
 pub fn device_label(id: &str, name: &str) -> String {
-    let short: String = id.chars().take(10).collect();
-    let more = if id.chars().count() > 10 { "…" } else { "" };
+    let short: String = id.chars().take(SHORT_DEVICE_ID_CHARS).collect();
+    let more = if id.chars().count() > SHORT_DEVICE_ID_CHARS { "…" } else { "" };
     let name = clean_name(name);
     if name.is_empty() { format!("device {short}{more}") } else { format!("“{name}” (self-reported name, device {short}{more})") }
 }
 
 fn clean_name(name: &str) -> String {
-    name.chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().to_string()
+    name.chars().filter(|c| !c.is_control()).take(DEVICE_NAME_MAX_CHARS).collect::<String>().trim().to_string()
 }
 
 fn read_shared_proposal(bytes: &[u8]) -> Option<Proposal> {

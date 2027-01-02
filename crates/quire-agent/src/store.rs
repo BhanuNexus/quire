@@ -10,7 +10,7 @@ use quire_markdown::frontmatter;
 use quire_vault::{ContentHash, NotePath, Vault};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::actor::{Actor, ActorKind, Clock, DeviceInfo, Op, Provenance, Trust};
+use crate::actor::{Actor, ActorKind, Clock, DAY_MS, DeviceInfo, MINUTE_MS, Op, Provenance, Trust};
 use crate::approval::{APPROVED_INSTRUCTIONS_FILE, APPROVED_POLICY_FILE, DeviceState, StateDir};
 use crate::change::{Change, ChangeSet, SubmitOutcome, Violation, WriteError};
 use crate::contract::{Contract, parse_all};
@@ -21,6 +21,10 @@ use crate::origin::Basis;
 use crate::origin_store::{Given, OriginCache, Recorded};
 use crate::policy::{Mode, OpKind, POLICY_PATH, Policy, Route, Widening, ZoneRole, hard_rule, rank, stricter_limits, strictest, widenings};
 use crate::proposal::{Proposal, ProposalChange, ProposalFilter, ProposalStatus, ProposalStore, ProposalSummary};
+
+const LAST_WRITER_WITHIN_MS: i64 = 90 * DAY_MS;
+const AMEND_ATTEMPTS: usize = 8;
+const UTF8_BYTE_ORDER_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 enum StateStore {
     Dir(StateDir),
@@ -152,10 +156,10 @@ pub(crate) struct Planned {
     pub props: Option<PropertyOps>,
 }
 
-fn holds(now: Option<&[u8]>, before: Option<&str>) -> bool {
+fn still_holds(now: Option<&[u8]>, before: Option<&str>) -> bool {
     match (now, before) {
         (None, None) => true,
-        (Some(b), Some(t)) => String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)) == t,
+        (Some(b), Some(t)) => String::from_utf8_lossy(b.strip_prefix(UTF8_BYTE_ORDER_MARK).unwrap_or(b)) == t,
         _ => false,
     }
 }
@@ -187,26 +191,29 @@ pub fn resolve_at(root: &std::path::Path, path: &NotePath) -> Result<Resolved, W
     let outside = |why: &str| WriteError::InvalidPath { reason: format!("{path}: {why}") };
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut probe = abs.as_path();
-    let mut tail: Vec<String> = Vec::new();
-    let found = loop {
+    let mut not_there_yet: Vec<String> = Vec::new();
+    let deepest_existing = loop {
         match probe.canonicalize() {
             Ok(c) => break c,
             Err(_) if probe.symlink_metadata().is_ok() => return Err(outside("is a link that leads nowhere")),
             Err(_) => {
                 let name = probe.file_name().and_then(|n| n.to_str()).ok_or_else(|| outside("leads outside the vault"))?;
-                tail.push(name.to_string());
+                not_there_yet.push(name.to_string());
                 probe = probe.parent().ok_or_else(|| outside("leads outside the vault"))?;
             }
         }
     };
     #[expect(clippy::map_err_ignore, reason = "not under the root is the only way it fails")]
-    let rel = found.strip_prefix(&root).map_err(|_| outside("leads outside the vault"))?;
+    let rel = deepest_existing.strip_prefix(&root).map_err(|_| outside("leads outside the vault"))?;
     let mut segs: Vec<String> = Vec::new();
     for c in rel.components() {
         segs.push(c.as_os_str().to_str().ok_or_else(|| outside("leads to a file name Quire can't read"))?.to_string());
     }
-    segs.extend(tail.into_iter().rev());
-    #[expect(clippy::map_err_ignore, reason = "see above: the reason names the path given, not the link's target")]
+    segs.extend(not_there_yet.into_iter().rev());
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error names the path given: that one passed the check, so only a link can lead into a hidden folder"
+    )]
     let real = canonical_path(&NotePath::new(segs.join("/"))).map_err(|_| outside("leads into a hidden folder"))?;
     Ok(Resolved { path, real })
 }
@@ -565,12 +572,16 @@ impl AgentStore {
 
     pub(crate) fn write_over(&self, path: &NotePath, before: Option<&str>, text: &str) -> Result<(), WriteError> {
         let storage = self.inner.vault.storage();
-        if storage.write_bytes_if(path, &|now| holds(now, before), text.as_bytes())? { Ok(()) } else { Err(self.changed(path, before)) }
+        if storage.write_bytes_if(path, &|now| still_holds(now, before), text.as_bytes())? {
+            Ok(())
+        } else {
+            Err(self.changed(path, before))
+        }
     }
 
     pub(crate) fn trash_over(&self, path: &NotePath, before: &str) -> Result<(), WriteError> {
         let storage = self.inner.vault.storage();
-        if storage.trash_if(path, &|now| holds(now, Some(before)))? { Ok(()) } else { Err(self.changed(path, Some(before))) }
+        if storage.trash_if(path, &|now| still_holds(now, Some(before)))? { Ok(()) } else { Err(self.changed(path, Some(before))) }
     }
 
     fn changed(&self, path: &NotePath, before: Option<&str>) -> WriteError {
@@ -589,7 +600,7 @@ impl AgentStore {
     }
 
     pub fn last_actor(&self, path: &NotePath) -> Option<(Actor, i64)> {
-        let since = self.now_ms() - 90 * 86_400_000;
+        let since = self.now_ms() - LAST_WRITER_WITHIN_MS;
         self.with_origins(|index| index.last_writer(path).filter(|(_, at)| *at >= since).cloned())
     }
 
@@ -757,7 +768,7 @@ impl AgentStore {
         let mut times: Vec<i64> = storage
             .read(&Self::rate_file(actor))
             .map_or_default(|t| t.lines().filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect());
-        times.retain(|t| now - t < 60_000 && *t <= now);
+        times.retain(|t| now - t < MINUTE_MS && *t <= now);
         times.sort_unstable();
         times
     }
@@ -782,7 +793,7 @@ impl AgentStore {
         let mut times = self.recent_writes(actor, now);
         if times.len() >= per_minute as usize {
             let oldest = times.first().copied().unwrap_or(now);
-            let wait = u64::try_from((oldest + 60_000 - now).max(1)).unwrap_or(1);
+            let wait = u64::try_from((oldest + MINUTE_MS - now).max(1)).unwrap_or(1);
             return Err(WriteError::RateLimited { retry_after_ms: wait });
         }
         if record {
@@ -791,7 +802,7 @@ impl AgentStore {
                 writeln!(s, "{t}").expect("a String takes any text");
                 s
             });
-            #[expect(clippy::let_underscore_must_use, reason = "see above")]
+            #[expect(clippy::let_underscore_must_use, reason = "at worst this write goes uncounted")]
             let _ = storage.write_atomic(&file, &text);
         }
         Ok(())
@@ -1159,7 +1170,7 @@ impl AgentStore {
             .map(|p| p.id);
         let untrusted = self.untrusted_source(&cs.sources);
         let mut amended_prop = None;
-        for _ in 0..8 {
+        for _ in 0..AMEND_ATTEMPTS {
             let Some(mut prop) = target.as_ref().and_then(|id| store.load(id)).filter(|p| p.status == ProposalStatus::Pending) else {
                 break;
             };
@@ -1202,7 +1213,7 @@ impl AgentStore {
             } else {
                 cs.title.trim().to_string()
             };
-            let prop = Proposal {
+            let mut prop = Proposal {
                 format: crate::proposal::PROPOSAL_FORMAT,
                 id: ProposalId::new(now),
                 created: now,
@@ -1218,7 +1229,6 @@ impl AgentStore {
                 changes: planned.iter().map(Self::proposal_change).collect(),
                 other: crate::actor::Other::new(),
             };
-            let mut prop = prop;
             self.carry_rejections(actor, &mut prop);
             store.save(&prop)?;
             if prop.status != ProposalStatus::Pending {

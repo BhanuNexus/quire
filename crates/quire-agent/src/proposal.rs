@@ -8,13 +8,15 @@ use base64::Engine as _;
 use quire_vault::{ContentHash, NotePath, Vault};
 use serde::{Deserialize, Serialize};
 
-use crate::actor::{Actor, Other, SourceRef, Trust};
+use crate::actor::{Actor, DAY_MS, Other, SourceRef, Trust};
 use crate::change::WriteError;
 use crate::ids::{ProposalId, RunId};
 
 pub const PROPOSALS_DIR: &str = ".quire/agent/proposals";
 pub const PROPOSAL_FORMAT: u32 = 1;
 pub const INLINE_BASE_LIMIT: usize = 64 * 1024;
+const CLOCK_AHEAD_MS: i64 = 31 * DAY_MS;
+const ARCHIVE_MONTHS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -484,10 +486,10 @@ impl ProposalStore {
     }
 
     fn archive_files(&self, now_ms: i64) -> Vec<NotePath> {
-        let now = quire_base::dates::utc_from_ms(now_ms.saturating_add(31 * 86_400_000)).unwrap_or(quire_base::dates::EPOCH);
+        let now = quire_base::dates::utc_from_ms(now_ms.saturating_add(CLOCK_AHEAD_MS)).unwrap_or(quire_base::dates::EPOCH);
         let mut out = Vec::new();
         let (mut y, mut m) = (i32::from(now.year()), i32::from(now.month()));
-        for _ in 0..16 {
+        for _ in 0..ARCHIVE_MONTHS {
             out.extend(self.vault.storage().list_under(&format!("{PROPOSALS_DIR}/archive/{y:04}-{m:02}")).unwrap_or_default());
             if m == 1 {
                 (y, m) = (y - 1, 12);

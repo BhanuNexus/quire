@@ -3,7 +3,7 @@
 
 use quire_vault::{ContentHash, NotePath};
 
-use crate::actor::{Actor, Op, Provenance};
+use crate::actor::{Actor, DAY_MS, Op, Provenance};
 use crate::change::WriteError;
 use crate::ids::ProposalId;
 use crate::ledger::LedgerEntry;
@@ -15,8 +15,9 @@ use crate::proposal::{
 use crate::review::{self, ReviewCache};
 use crate::store::AgentStore;
 
-pub const EXPIRE_AFTER_MS: i64 = 30 * 86_400_000;
-pub const PURGE_AFTER_MS: i64 = 90 * 86_400_000;
+pub const EXPIRE_AFTER_MS: i64 = 30 * DAY_MS;
+pub const PURGE_AFTER_MS: i64 = 90 * DAY_MS;
+const KEEP_READS_MS: i64 = 30 * DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DecideError {
@@ -229,7 +230,7 @@ impl AgentStore {
             Err(e) => {
                 let mut back = prior;
                 back.updated = now + 1;
-                #[expect(clippy::let_underscore_must_use, reason = "see above")]
+                #[expect(clippy::let_underscore_must_use, reason = "the note's write error, returned next, is the one to report")]
                 let _ = store.save_if(&back, now);
                 return Err(e.into());
             }
@@ -429,13 +430,10 @@ impl AgentStore {
     pub fn resolve_proposal(&self, id: &ProposalId, accept: bool, in_editor: &dyn Fn(&NotePath) -> bool) -> ResolveReport {
         let mut report = ResolveReport::default();
         let Some(p) = self.proposal(id) else { return report };
-        let mut subjects: Vec<(bool, NotePath, bool)> = p
-            .pending_changes()
-            .filter_map(|c| Some((c.op == ChangeOp::Rename, c.subject()?.clone(), matches!(c.op, ChangeOp::Edit | ChangeOp::Create))))
-            .collect();
-        subjects.sort_by_key(|(rename, _, _)| *rename);
-        for (_, path, edit_like) in subjects {
-            if edit_like && in_editor(&path) && self.vault().exists(&path) {
+        let mut renames_last: Vec<(ChangeOp, NotePath)> = p.pending_changes().filter_map(|c| Some((c.op, c.subject()?.clone()))).collect();
+        renames_last.sort_by_key(|(op, _)| *op == ChangeOp::Rename);
+        for (op, path) in renames_last {
+            if matches!(op, ChangeOp::Edit | ChangeOp::Create) && in_editor(&path) && self.vault().exists(&path) {
                 report.left.push(path);
                 continue;
             }
@@ -465,7 +463,10 @@ impl AgentStore {
             }
             if changed {
                 p.updated = self.now_ms().max(p.updated + 1);
-                #[expect(clippy::let_underscore_must_use, reason = "see above")]
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a suggestion that keeps the old path says the note isn't there when it is accepted"
+                )]
                 let _ = store.save(&p);
             }
         }
@@ -513,7 +514,7 @@ impl AgentStore {
             }
         }
         store.purge_archive(now - PURGE_AFTER_MS, now);
-        self.ledger().prune_reads(now - 30 * 86_400_000, now);
+        self.ledger().prune_reads(now - KEEP_READS_MS, now);
         n
     }
 
@@ -566,7 +567,7 @@ mod tests {
     use crate::{Actor, Change, ChangeSet, DeviceInfo, FixedClock, SubmitOutcome, Via};
 
     #[test]
-    fn accepting_into_a_closed_note_records_the_proposal_first() {
+    fn a_proposal_is_recorded_before_its_note_is_written_and_restored_when_the_write_fails() {
         let vault = quire_vault::Vault::in_memory(&[("N.md", "a\nb\n")]);
         let store = AgentStore::open(&vault, DeviceInfo { id: "d".into(), name: "D".into() }, FixedClock::new(1_793_000_000_000));
         let agent = Actor::agent("mcp:x", "X", Via::McpStdio, "d");
@@ -587,7 +588,7 @@ mod tests {
         assert!(matches!(e, Err(DecideError::Write(_))));
         let p = store.proposal(&id).unwrap();
         assert_eq!(p.status, ProposalStatus::Pending);
-        assert!(p.changes[0].decisions.is_empty(), "{:?}", p.changes[0].decisions);
+        assert!(p.changes[0].decisions.is_empty(), "nothing decided: {:?}", p.changes[0].decisions);
         assert!(!store.log(&crate::LedgerQuery::default()).iter().any(|e| e.op == Op::Accept));
         let seen = p.updated;
         let saved_first = Arc::new(std::sync::atomic::AtomicBool::new(false));

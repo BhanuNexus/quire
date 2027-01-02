@@ -442,8 +442,10 @@ fn probe_path(pattern: &str) -> String {
     }
 }
 
+const OUTSIDE_ANY_ZONE: &str = "Note.md";
+
 pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
-    let mut paths: Vec<String> = vec!["Note.md".into()];
+    let mut paths: Vec<String> = vec![OUTSIDE_ANY_ZONE.into()];
     for z in old.zones.iter().chain(&new.zones) {
         paths.push(probe_path(&z.path));
     }
@@ -465,7 +467,7 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
             if wider {
                 let who = client.map_or_else(|| "Agents".to_string(), |k| format!("Agent {k}"));
                 let place =
-                    if path == "Note.md" { "notes outside any zone".to_string() } else { path.trim_end_matches("x.md").to_string() };
+                    if path == OUTSIDE_ANY_ZONE { "notes outside any zone".to_string() } else { path.trim_end_matches("x.md").to_string() };
                 let (was, now) = (o.iter().map(|x| x.0).min_by_key(|m| rank(*m)), n.iter().map(|x| x.0).min_by_key(|m| rank(*m)));
                 let (was, now) = (was.unwrap_or(Mode::Deny), now.unwrap_or(Mode::Deny));
                 let what = format!("{who} could {} in {place} (before: {})", now.describe(), was.describe());
@@ -480,7 +482,8 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
         if let Some(r @ (ZoneRole::Raw | ZoneRole::Private)) = was
             && now != was
         {
-            let place = if path == "Note.md" { "notes outside any zone".to_string() } else { path.trim_end_matches("x.md").to_string() };
+            let place =
+                if path == OUTSIDE_ANY_ZONE { "notes outside any zone".to_string() } else { path.trim_end_matches("x.md").to_string() };
             let label = if r == ZoneRole::Raw { "untrusted sources" } else { "private" };
             let now = now.map_or("none", ZoneRole::as_str);
             let what = format!("Notes in {place} would no longer be treated as {label} (role {} → {now})", r.as_str());
@@ -762,7 +765,7 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
 
     #[test]
     fn ascii_shortcuts_agree_with_the_unicode_path() {
-        let slow_rule = |path: &str, templates: &str| {
+        let unicode_rule = |path: &str, templates: &str| {
             let lower = path.to_lowercase();
             if lower == ".quire" || lower.starts_with(".quire/") {
                 return Some(HardRule::AppData);
@@ -775,7 +778,7 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
                 || lower.starts_with("templates/"))
             .then_some(HardRule::Instructions)
         };
-        let slow_zone = |pattern: &str, path: &str| {
+        let unicode_zone = |pattern: &str, path: &str| {
             let fold = |s: &str| s.nfc().collect::<String>().to_lowercase();
             let (p, path) = (fold(pattern.trim_start_matches("./")), fold(path));
             if p.ends_with('/') { path.starts_with(&p) } else { path == p || path.starts_with(&format!("{p}/")) }
@@ -802,12 +805,12 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
         ];
         for templates in ["Templates", "tpl", "/tpl/", ""] {
             for p in paths {
-                assert_eq!(hard_rule(p, templates), slow_rule(p, templates), "{p} with templates {templates:?}");
+                assert_eq!(hard_rule(p, templates), unicode_rule(p, templates), "{p} with templates {templates:?}");
             }
         }
         for pattern in ["Work/", "work", "./Work/Public/", "wiki", "WIKI/", "x.md"] {
             for p in paths {
-                assert_eq!(zone_matches(pattern, p), slow_zone(pattern, p), "{pattern} on {p}");
+                assert_eq!(zone_matches(pattern, p), unicode_zone(pattern, p), "{pattern} on {p}");
             }
         }
     }

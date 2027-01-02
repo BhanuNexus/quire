@@ -123,6 +123,8 @@ impl Actor {
     }
 }
 
+const DEVICE_ID_RANDOM_CHARS: usize = 12;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub id: String,
@@ -131,9 +133,13 @@ pub struct DeviceInfo {
 
 impl DeviceInfo {
     pub fn generate(name: impl Into<String>) -> Self {
-        Self { id: crate::ids::random_id("d_", 12), name: name.into() }
+        Self { id: crate::ids::random_id("d_", DEVICE_ID_RANDOM_CHARS), name: name.into() }
     }
 }
+
+pub(crate) const MINUTE_MS: i64 = 60_000;
+pub(crate) const HOUR_MS: i64 = 60 * MINUTE_MS;
+pub(crate) const DAY_MS: i64 = 24 * HOUR_MS;
 
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;

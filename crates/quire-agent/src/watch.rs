@@ -26,7 +26,7 @@ impl AgentWatcher {
         .map_err(|e| e.to_string())?;
         for d in WATCHED {
             let dir = root.join(d);
-            #[expect(clippy::let_underscore_must_use, reason = "see above")]
+            #[expect(clippy::let_underscore_must_use, reason = "a folder that can't be made makes `watch` fail next, with its error")]
             let _ = std::fs::create_dir_all(&dir);
             w.watch(&dir, RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
         }
@@ -44,7 +44,7 @@ mod tests {
 
     use std::time::{Duration, Instant};
 
-    fn settle(w: &AgentWatcher) {
+    fn wait_for_late_events_to_stop(w: &AgentWatcher) {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut quiet = 0;
         while quiet < 6 && Instant::now() < deadline {
@@ -57,11 +57,11 @@ mod tests {
     fn notices_a_new_proposal_file() {
         let dir = tempfile::tempdir().unwrap();
         let w = AgentWatcher::start(dir.path()).unwrap();
-        settle(&w);
+        wait_for_late_events_to_stop(&w);
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut n = 0;
         loop {
-            assert!(Instant::now() < deadline, "no event");
+            assert!(Instant::now() < deadline, "no event for any of {n} new files");
             n += 1;
             std::fs::write(dir.path().join(format!(".quire/agent/proposals/p_{n}.json")), "{}").unwrap();
             let round = Instant::now();

@@ -211,33 +211,34 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor::DAY_MS;
 
     #[test]
     fn appends_and_reads_back_across_months() {
         let v = Vault::in_memory(&[]);
         let l = Ledger::new(v.clone(), "d_1");
         let agent = Actor::agent("mcp:claude-code", "Claude Code", crate::Via::McpStdio, "d_1");
-        let oct = 1_793_000_000_000;
-        let nov = oct + 10 * 86_400_000;
-        let mut e = LedgerEntry::new(agent, Op::Write, oct).path(&"A.md".into());
+        let october_2026 = 1_793_000_000_000;
+        let november_2026 = october_2026 + 10 * DAY_MS;
+        let mut e = LedgerEntry::new(agent, Op::Write, october_2026).path(&"A.md".into());
         e.after = Some(ContentHash::of("x"));
         l.append(&e).unwrap();
-        l.append(&LedgerEntry::new(Actor::human("d_1"), Op::Accept, nov)).unwrap();
-        let file = NotePath::new(format!("{LEDGER_DIR}/d_1/{}.jsonl", month_of(nov)));
+        l.append(&LedgerEntry::new(Actor::human("d_1"), Op::Accept, november_2026)).unwrap();
+        let file = NotePath::new(format!("{LEDGER_DIR}/d_1/{}.jsonl", month_of(november_2026)));
         v.storage().append_line(&file, r#"{"v":2,"at":1,"op":"teleport"}"#).unwrap();
         v.storage().append_line(&file, r#"{"v":1,"at":"#).unwrap();
         let all = l.read(&LedgerQuery::default());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], e);
-        assert_eq!(l.read(&LedgerQuery { since: Some(nov), ..Default::default() }).len(), 1);
+        assert_eq!(l.read(&LedgerQuery { since: Some(november_2026), ..Default::default() }).len(), 1);
         assert_eq!(l.read(&LedgerQuery { actor: Some("mcp:claude-code".into()), ..Default::default() }).len(), 1);
         assert_eq!(v.storage().list_under(&format!("{LEDGER_DIR}/d_1")).unwrap().len(), 2, "one file per month");
-        let line = v.storage().read(&NotePath::new(format!("{LEDGER_DIR}/d_1/{}.jsonl", month_of(oct)))).unwrap();
+        let line = v.storage().read(&NotePath::new(format!("{LEDGER_DIR}/d_1/{}.jsonl", month_of(october_2026)))).unwrap();
         assert!(line.starts_with(r#"{"v":1,"at":1793000000000,"actor":{"kind":"agent""#), "{line}");
         let agent = Actor::agent("mcp:x", "X", crate::Via::McpStdio, "d_1");
-        l.append(&LedgerEntry::new(agent, Op::Read, oct + 1).path(&"A.md".into())).unwrap();
-        assert_eq!(l.prune_reads(oct + 2, nov + 40 * 86_400_000), 1);
+        l.append(&LedgerEntry::new(agent, Op::Read, october_2026 + 1).path(&"A.md".into())).unwrap();
+        assert_eq!(l.prune_reads(october_2026 + 2, november_2026 + 40 * DAY_MS), 1);
         assert_eq!(l.read(&LedgerQuery::default()).len(), 2);
-        assert_eq!(l.prune_reads(oct + 2, oct + 3), 0, "the current month is left alone");
+        assert_eq!(l.prune_reads(october_2026 + 2, october_2026 + 3), 0, "the current month is left alone");
     }
 }

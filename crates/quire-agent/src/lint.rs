@@ -246,6 +246,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
+const MENTIONS_THAT_DESERVE_A_NOTE: usize = 3;
+
 pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
     let LintInput { notes, files, policy, contracts, prefs, daily_folder, templates_folder } = *input;
     let res = Resolver::new(notes, files);
@@ -299,7 +301,7 @@ pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
             let mut fixed = 0;
             let mut parts = Vec::new();
             for l in &broken {
-                let suggestion = suggest(&fold(&l.target), &names, notes);
+                let suggestion = closest_name(&fold(&l.target), &names, notes);
                 match &suggestion {
                     Some(s) => parts.push(format!("{} (did you mean [[{s}]]?)", l.source)),
                     None => parts.push(l.source.clone()),
@@ -373,7 +375,7 @@ pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
         let home = policy.zones.iter().find(|z| z.role == ZoneRole::Agent && !z.path.contains(['*', '?', '['])).map(|z| z.path.clone());
         for (target, from) in missing.values() {
             let is_note = std::path::Path::new(target).extension().is_none_or(|e| e.eq_ignore_ascii_case("md"));
-            if from.len() < 3 || !is_note {
+            if from.len() < MENTIONS_THAT_DESERVE_A_NOTE || !is_note {
                 continue;
             }
             let name = target.rsplit('/').next().unwrap_or(target).trim();
@@ -484,12 +486,14 @@ pub fn to_json(findings: &[Finding], notes: usize) -> String {
     serde_json::to_string_pretty(&serde_json::json!({ "notes": notes, "findings": list })).unwrap_or_default()
 }
 
-fn suggest(target: &str, names: &[(String, usize)], notes: &[LintNote]) -> Option<String> {
+const SAME_NAME_SIMILARITY: f64 = 0.85;
+
+fn closest_name(target: &str, names: &[(String, usize)], notes: &[LintNote]) -> Option<String> {
     let t = target.rsplit('/').next().unwrap_or(target);
     names
         .iter()
         .map(|(n, i)| (strsim::normalized_damerau_levenshtein(t, n), *i))
-        .filter(|(s, _)| *s >= 0.85)
+        .filter(|(s, _)| *s >= SAME_NAME_SIMILARITY)
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, i)| notes[i].path.stem().to_string())
 }

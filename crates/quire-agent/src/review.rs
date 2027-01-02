@@ -125,7 +125,8 @@ pub fn apply(current: &str, hunks: &[Hunk], choice: impl Fn(&Hunk) -> Choice) ->
     for h in order {
         let Range { start, end } = h.range_in_current;
         let (start, end) = (usize::try_from(start).unwrap_or(usize::MAX), usize::try_from(end).unwrap_or(usize::MAX));
-        if start < cursor || end > lines.len() || start > end {
+        let no_longer_fits = start < cursor || end > lines.len() || start > end;
+        if no_longer_fits {
             continue;
         }
         for l in &lines[cursor..start] {
@@ -276,7 +277,7 @@ fn bare(s: &str) -> &str {
     s.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '…'))
 }
 
-fn near(a: &str, b: &str, fuzzy: bool) -> bool {
+fn at_same_place(a: &str, b: &str, fuzzy: bool) -> bool {
     if same_line(a, b) {
         return true;
     }
@@ -338,7 +339,7 @@ impl DecidedContent {
         if !added.iter().all(|l| same(l, &self.new)) || !removed.iter().all(|l| same(l, &self.old)) {
             return false;
         }
-        let within = |l: &str, set: &[String]| set.iter().any(|x| near(l, x, fuzzy));
+        let within = |l: &str, set: &[String]| set.iter().any(|x| at_same_place(l, x, fuzzy));
         let mine: Vec<&str> = old.iter().map(String::as_str).chain(before).chain(after).collect();
         let theirs: Vec<String> = self.old.iter().cloned().chain(self.before.clone()).chain(self.after.clone()).collect();
         (mine.is_empty() && theirs.is_empty()) || mine.iter().any(|l| within(l, &theirs))
@@ -354,7 +355,7 @@ impl DecidedContent {
         let new_n: Vec<String> = h.new_lines.iter().map(|l| normalise_line(l)).collect();
         let theirs: Vec<String> = self.old.iter().cloned().chain(self.before.clone()).chain(self.after.clone()).collect();
         let mine: Vec<&str> = old_n.iter().map(String::as_str).filter(|l| !l.is_empty()).chain(before).chain(after).collect();
-        let place = (mine.is_empty() && theirs.is_empty()) || mine.iter().any(|l| theirs.iter().any(|x| near(l, x, true)));
+        let place = (mine.is_empty() && theirs.is_empty()) || mine.iter().any(|l| theirs.iter().any(|x| at_same_place(l, x, true)));
         if !place {
             return None;
         }
@@ -587,7 +588,8 @@ mod tests {
                 (cur, b, n) = (step.text, step.base, step.new_text);
                 assert_eq!(
                     apply(&cur, &hunks(&p(), &b, &cur, &n), |_| Choice::Accept).text,
-                    apply(&cur, &step.remaining, |_| Choice::Accept).text
+                    apply(&cur, &step.remaining, |_| Choice::Accept).text,
+                    "case {case}: a rebase without the cache lands on another text"
                 );
             }
             assert_eq!(cur, at_once, "case {case}: base {base:?} new {new:?} subset {subset:?}");
@@ -622,7 +624,7 @@ mod tests {
                 );
             }
             for h in hs.iter().filter(|h| !h.conflict) {
-                assert_eq!(h.old_lines, h.base_lines, "case {case}");
+                assert_eq!(h.old_lines, h.base_lines, "case {case}: a hunk without a conflict replaces a line the person changed");
             }
         }
     }
@@ -669,11 +671,23 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].new_lines, ["The venue is booked for Friday.\n"]);
         let other = "# Launch\nThe venue is booked.\nWe ship on Monday.\nBring a first-aid kit.\n";
-        assert_eq!(visible(base, hunks(&p(), base, base, other), &[], std::slice::from_ref(&r), "d_desk").len(), 1);
+        assert_eq!(
+            visible(base, hunks(&p(), base, base, other), &[], std::slice::from_ref(&r), "d_desk").len(),
+            1,
+            "other words at the same place"
+        );
         let elsewhere = "# Launch\nBring snacks and water.\nThe venue is booked.\nWe ship on Monday.\nBring snacks.\n";
-        assert_eq!(visible(base, hunks(&p(), base, base, elsewhere), &[], std::slice::from_ref(&r), "d_desk").len(), 1);
+        assert_eq!(
+            visible(base, hunks(&p(), base, base, elsewhere), &[], std::slice::from_ref(&r), "d_desk").len(),
+            1,
+            "the same words elsewhere"
+        );
         let mine = DecidedContent { action: HunkAction::Accepted, ..r };
-        assert_eq!(visible(base, hunks(&p(), base, base, agent), &[], std::slice::from_ref(&mine), "d_desk").len(), 1);
+        assert_eq!(
+            visible(base, hunks(&p(), base, base, agent), &[], std::slice::from_ref(&mine), "d_desk").len(),
+            1,
+            "accepted here it is in the base already, so it hides nothing"
+        );
         assert!(visible(base, hunks(&p(), base, base, agent), &[], &[mine], "d_server").is_empty(), "accepted on another device");
     }
 
@@ -751,7 +765,7 @@ mod tests {
                 continue;
             }
             assert!(!hidden_after_rejecting(&first, &second), "case {case}: {first:?} rejected hid {second:?}");
-            assert!(!hidden_after_rejecting(&first, &format!("  {}.", second.to_uppercase())), "case {case}");
+            assert!(!hidden_after_rejecting(&first, &format!("  {}.", second.to_uppercase())), "case {case}: hidden once reworded as well");
         }
     }
 
@@ -824,10 +838,10 @@ mod tests {
             let ids: Vec<&str> = shown.iter().map(|h| h.id.as_str()).collect();
             let via_shown = apply(&base, &shown, |_| Choice::Accept).text;
             let via_all = apply(&base, &all, |h| if ids.contains(&h.id.as_str()) { Choice::Accept } else { Choice::Reject }).text;
-            assert_eq!(via_shown, via_all, "case {case}");
+            assert_eq!(via_shown, via_all, "case {case}: hiding a hunk keeps the current lines");
             for h in all.iter().filter(|h| !ids.contains(&h.id.as_str())) {
                 let (b, a) = context_of(&split_lines(&base), &h.range_in_current);
-                assert!(recs.iter().any(|x| x.covers(h, b.as_deref(), a.as_deref())), "case {case}");
+                assert!(recs.iter().any(|x| x.covers(h, b.as_deref(), a.as_deref())), "case {case}: hidden without repeating a rejection");
             }
         }
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use quire_vault::{NotePath, Vault};
 
-use crate::actor::SourceRef;
+use crate::actor::{DAY_MS, SourceRef};
 use crate::policy::POLICY_PATH;
 use crate::*;
 
@@ -105,7 +105,8 @@ fn hard_rules_grants_and_bad_paths() {
     let e = store.submit(&agent, ChangeSet::one(Change::Edit { path: "wiki/A.md".into(), new_text: "b".into() })).unwrap_err();
     assert_eq!(e.code(), "permission_denied");
     assert_eq!(store.effective_mode(&agent, &"wiki/A.md".into(), OpKind::Read), Mode::Read);
-    assert_eq!(store.effective_mode(&Actor::human("d_test"), &"AGENTS.md".into(), OpKind::Edit), Mode::Direct);
+    let person = Actor::human("d_test");
+    assert_eq!(store.effective_mode(&person, &"AGENTS.md".into(), OpKind::Edit), Mode::Direct, "policy never limits the person");
 }
 
 #[test]
@@ -121,7 +122,7 @@ fn a_policy_file_narrows_but_cannot_widen_without_approval() {
     assert_eq!(store.effective_mode(&agent, &"wiki/A.md".into(), OpKind::Edit), Mode::Read, "narrowing applies");
     assert_eq!(store.policy().default, Mode::Direct, "the file is still what the settings show");
     v.storage().write_atomic(&NotePath::new(POLICY_PATH), "default = [").unwrap();
-    assert_eq!(store.effective_mode(&agent, &"wiki/A.md".into(), OpKind::Edit), Mode::Direct);
+    assert_eq!(store.effective_mode(&agent, &"wiki/A.md".into(), OpKind::Edit), Mode::Direct, "an unreadable file means the defaults");
 }
 
 #[test]
@@ -181,7 +182,7 @@ fn properties_renames_and_deletes() {
     assert_eq!(read(&v, "wiki/B.md"), "see [[A]]\n");
     assert_eq!(read(&v, "wiki/C.md"), "c");
     let again = store.revert_plan(&RevertSelector { batch: Some(report.batch), ..Default::default() });
-    assert!(!again.steps.is_empty(), "{:?}", again.steps);
+    assert!(!again.steps.is_empty(), "a revert can itself be undone");
     assert!(store.revert_plan(&RevertSelector { actor: Some(agent.id), since: Some(T0 + 1), ..Default::default() }).note.is_some());
 }
 
@@ -193,7 +194,7 @@ fn a_rename_that_rewrites_links_in_the_persons_notes_is_a_suggestion() {
     assert!(v.exists(&NotePath::new("wiki/A.md")));
     let (v, store, _, agent) = setup(&[("wiki/A.md", "a"), ("wiki/B.md", "[[A]]"), ("Mine.md", "nothing")]);
     let cs = ChangeSet::one(Change::Rename { from: "wiki/A.md".into(), to: "wiki/Alpha.md".into(), update_links: true });
-    assert!(matches!(store.submit(&agent, cs).unwrap(), SubmitOutcome::Applied { .. }));
+    assert!(matches!(store.submit(&agent, cs).unwrap(), SubmitOutcome::Applied { .. }), "only agent notes link to it");
     assert_eq!(read(&v, "wiki/B.md"), "[[Alpha]]");
 }
 
@@ -230,7 +231,7 @@ fn writes_to_the_same_note_amend_the_pending_proposal() {
     let SubmitOutcome::Proposed { id: id2, amended: true } = store.submit(&agent, edit("Rope.md", "a\nb\nC\n")).unwrap() else { panic!() };
     assert_eq!(id, id2);
     let (pending, version) = store.pending_text(&agent, &"Rope.md".into()).unwrap();
-    assert_eq!(pending, "A\nb\nC\n");
+    assert_eq!(pending, "A\nb\nC\n", "both edits made on top of the file are kept");
     let cs = ChangeSet { expected: vec![("Rope.md".into(), version)], ..edit("Rope.md", "A\nB\nC\n") };
     assert!(matches!(store.submit(&agent, cs).unwrap(), SubmitOutcome::Proposed { amended: true, .. }));
     let set = Change::SetProperties {
@@ -298,7 +299,7 @@ fn rebase_marks_conflicts_and_accept_all_leaves_them() {
     assert_eq!(r.hunks.iter().map(|h| h.conflict).collect::<Vec<_>>(), [false, true]);
     let state = store.resolve_change(&id, &"N.md".into(), true).unwrap();
     assert_eq!(state, None, "the conflict still waits");
-    assert_eq!(read(&v, "N.md"), "A\nb\nc\nd\ne!\n");
+    assert_eq!(read(&v, "N.md"), "A\nb\nc\nd\ne!\n", "accept all never applies a conflict");
     let r = store.review(&id, &"N.md".into(), &read(&v, "N.md"));
     assert_eq!(r.hunks.len(), 1);
     assert!(r.hunks[0].conflict, "still a conflict after the rebase");
@@ -325,7 +326,7 @@ fn whole_changes_create_rename_delete_and_create_over_an_existing_note() {
     v.storage().write_atomic(&NotePath::new("Later.md"), "mine\n").unwrap();
     let r = store.review(&id, &"Later.md".into(), "mine\n");
     assert_eq!(r.hunks.len(), 1);
-    assert_eq!(r.hunks[0].old_lines, ["mine\n"]);
+    assert_eq!(r.hunks[0].old_lines, ["mine\n"], "a create over a note that exists now is an edit of it");
     let report = store.resolve_proposal(&id, true, &|_| false);
     assert_eq!(report.failed, Vec::<(NotePath, String)>::new());
     assert_eq!(read(&v, "New.md"), "new\n");
@@ -337,7 +338,7 @@ fn whole_changes_create_rename_delete_and_create_over_an_existing_note() {
 }
 
 #[test]
-fn lifecycle_rename_delete_expire_restore() {
+fn proposals_follow_renames_end_with_their_note_and_expire_restorably() {
     let (v, store, clock, agent) = setup(&[("A.md", "a\n"), ("B.md", "b\n")]);
     let SubmitOutcome::Proposed { id: pa, .. } = store.submit(&agent, edit("A.md", "a!\n")).unwrap() else { panic!() };
     let other = Actor::agent("mcp:other", "Other", Via::McpStdio, "d_test");
@@ -350,13 +351,13 @@ fn lifecycle_rename_delete_expire_restore() {
     let notes = store.note_removed(&"B.md".into());
     assert_eq!(notes, ["Other's suggestion for “B” no longer applies: the note was deleted"]);
     assert!(store.proposal(&pb).is_none());
-    clock.advance(31 * 86_400_000);
+    clock.advance(31 * DAY_MS);
     assert_eq!(store.expire(), 1);
     assert_eq!(store.proposals(&ProposalFilter::pending()), []);
     assert!(store.archived_proposals().iter().any(|p| p.id == pa && p.status == ProposalStatus::Expired));
     store.restore_proposal(&pa).unwrap();
     assert_eq!(store.proposal(&pa).unwrap().status, ProposalStatus::Pending);
-    clock.advance(91 * 86_400_000);
+    clock.advance(91 * DAY_MS);
     store.expire();
     assert!(store.archived_proposals().iter().all(|p| p.id == pa), "only the restored-then-expired one is fresh");
 }
@@ -373,8 +374,8 @@ fn a_policy_widened_on_one_device_waits_for_approval_on_another() {
     let mut doc = policy_edit::PolicyDoc::parse(None).unwrap();
     doc.set_default(Mode::Direct);
     x.write_policy(&doc.text()).unwrap();
-    assert_eq!(x.effective_mode(&agent, &path, OpKind::Edit), Mode::Direct);
-    assert_eq!(y.effective_mode(&agent, &path, OpKind::Edit), Mode::Propose);
+    assert_eq!(x.effective_mode(&agent, &path, OpKind::Edit), Mode::Direct, "approved where the person changed it");
+    assert_eq!(y.effective_mode(&agent, &path, OpKind::Edit), Mode::Propose, "not approved on this device yet");
     let st = y.policy_state();
     assert!(st.needs_review(), "{st:?}");
     assert!(st.widenings.iter().any(|w| w.what.contains("write directly")));
@@ -385,10 +386,10 @@ fn a_policy_widened_on_one_device_waits_for_approval_on_another() {
     let mut doc = policy_edit::PolicyDoc::parse(Some(&doc.text())).unwrap();
     doc.set_zone("wiki/", policy::ZoneRole::Agent, Mode::Read);
     vault.storage().write_atomic(&NotePath::new(POLICY_PATH), &doc.text()).unwrap();
-    assert_eq!(y.effective_mode(&agent, &"wiki/x.md".into(), OpKind::Edit), Mode::Read);
+    assert_eq!(y.effective_mode(&agent, &"wiki/x.md".into(), OpKind::Edit), Mode::Read, "narrowing needs no approval");
     assert!(!y.policy_state().needs_review());
     vault.storage().write_atomic(&NotePath::new(POLICY_PATH), "default = [").unwrap();
-    assert_eq!(y.effective_mode(&agent, &path, OpKind::Edit), Mode::Direct);
+    assert_eq!(y.effective_mode(&agent, &path, OpKind::Edit), Mode::Direct, "a broken file falls back to what was approved");
     assert!(y.approve_policy(y.policy_state().file_hash().as_ref()).is_err());
 }
 
@@ -419,15 +420,18 @@ fn limits_contracts_and_trust() {
         "---\ntrust: [untrusted]\n---\n",
         "---\ntrust: untrusted\nname: x\ntrust: trusted\n...\nbody\n---\nmore\n",
     ] {
-        assert_eq!(store.trust_of(&"B.md".into(), Some(text)), Trust::Untrusted, "{text}");
+        assert_eq!(store.trust_of(&"B.md".into(), Some(text)), Trust::Untrusted, "front matter only lowers trust: {text}");
     }
     assert_eq!(store.trust_of(&"B.md".into(), Some("---\ntrust: trusted\n---\n")), Trust::Trusted);
     v.storage().write_atomic(&NotePath::new("skills/copy/SKILL.md"), "---\ntrust: untrusted\ntrust: trusted\n...\nDo this.\n").unwrap();
-    assert_eq!(store.trust_of(&"skills/copy/SKILL.md".into(), None), Trust::Untrusted);
+    assert_eq!(store.trust_of(&"skills/copy/SKILL.md".into(), None), Trust::Untrusted, "a copy without its SKILL.source.json");
     assert_eq!(store.submit(&agent, edit("B.md", "b!")).unwrap_err().code(), "rate_limited");
     clock.advance(61_000);
     assert_eq!(store.submit(&agent, edit("B.md", "b!")).unwrap_err().code(), "inbox_full");
-    assert!(matches!(store.submit(&agent, edit("A.md", "a!!")).unwrap(), SubmitOutcome::Proposed { amended: true, .. }));
+    assert!(
+        matches!(store.submit(&agent, edit("A.md", "a!!")).unwrap(), SubmitOutcome::Proposed { amended: true, .. }),
+        "amending fits a full inbox"
+    );
 }
 
 #[test]
@@ -462,7 +466,7 @@ fn reverting_an_agent_run_keeps_the_persons_later_lines() {
     assert!(report.failed.is_empty(), "{report:?}");
     assert_eq!(read(&v, "wiki/A.md"), "one\ntwo\nthree\nfour — mine\nfive\n", "human line kept, agent line undone");
     assert!(!v.exists(&NotePath::new("wiki/C.md")), "created note trashed");
-    assert_eq!(read(&v, "wiki/B.md"), "b1 (agent, then me)\nb2\n");
+    assert_eq!(read(&v, "wiki/B.md"), "b1 (agent, then me)\nb2\n", "an overlap becomes a proposal and leaves the file");
     let id = report.proposal.unwrap();
     let p = store.proposal(&id).unwrap();
     assert_eq!(p.actor.id, "job:revert");
@@ -485,11 +489,11 @@ fn a_big_note_with_many_hunks_reviews_quickly() {
     let t = std::time::Instant::now();
     let r = store.review(&id, &"Big.md".into(), &read(&v, "Big.md"));
     assert_eq!(r.hunks.len(), 200);
-    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    assert!(t.elapsed().as_secs() < 5, "slow even for a debug build: {:?}", t.elapsed());
 }
 
 #[test]
-fn review_revert_keeps_human_edit_between_agent_writes() {
+fn a_revert_keeps_a_human_edit_between_agent_writes() {
     let (v, store, clock, agent) = setup(&[("wiki/A.md", "one\ntwo\nthree\nfour\nfive\n")]);
     store.submit(&agent, edit("wiki/A.md", "ONE\ntwo\nthree\nfour\nfive\n")).unwrap();
     clock.advance(600_000);
@@ -505,7 +509,7 @@ fn review_revert_keeps_human_edit_between_agent_writes() {
 }
 
 #[test]
-fn review_revert_of_accept_type_accept_keeps_the_typing() {
+fn a_revert_keeps_typing_between_two_accepted_suggestions() {
     let (v, store, clock, agent) = setup(&[("A.md", "a\nb\nc\nd\ne\n")]);
     let path = NotePath::new("A.md");
     let SubmitOutcome::Proposed { id, .. } = store.submit(&agent, edit("A.md", "A\nb\nc\nd\ne\n")).unwrap() else { panic!() };
@@ -536,7 +540,7 @@ fn review_human_batch_can_be_reverted() {
     (e.snap_before, e.snap_after) = (Some(T0 - 1), Some(T0));
     (e.before, e.after) = (Some(ContentHash::of("#project\n")), Some(ContentHash::of("#work\n")));
     store.record(&e);
-    assert_eq!(store.revert_plan(&RevertSelector::default()).steps, []);
+    assert_eq!(store.revert_plan(&RevertSelector::default()).steps, [], "the person's writes need their batch");
     let plan = store.revert_plan(&RevertSelector { batch: Some("b_test".into()), ..Default::default() });
     assert!(!plan.steps.is_empty(), "{:?}", plan.note);
     store.revert_apply(&plan, "Undo the rename");
@@ -693,7 +697,7 @@ fn approvals_cover_exactly_what_was_shown() {
     let shown = "format = 1\ndefault = \"read\"\n";
     v.storage().write_atomic(&NotePath::new(POLICY_PATH), shown).unwrap();
     v.storage().write_atomic(&NotePath::new(POLICY_PATH), "format = 1\ndefault = \"direct\"\n").unwrap();
-    assert!(store.approve_policy(Some(&ContentHash::of(shown))).is_err());
+    assert!(store.approve_policy(Some(&ContentHash::of(shown))).is_err(), "the file changed after it was shown");
     assert!(!store.policy_state().approved);
     assert!(store.approve_policy(None).is_err(), "there is a file now");
     let now = store.policy_state().file_hash();
@@ -707,7 +711,10 @@ fn attachments_follow_policy_and_limits() {
     let png = b"\x89PNG\r\n\x1a\nfake";
     let e = store.add_attachment(&agent, "a.png", png, Some("https://e.com/a.png")).unwrap_err();
     assert_eq!(e.code(), "permission_denied");
-    assert!(v.storage().list().unwrap().iter().all(|p| !p.as_str().starts_with("attachments/")));
+    assert!(
+        v.storage().list().unwrap().iter().all(|p| !p.as_str().starts_with("attachments/")),
+        "a file can't be a suggestion, so where agents only suggest it is refused"
+    );
     let policy = "format = 1\ndefault = \"read\"\n[[zone]]\npath = \"attachments/\"\nrole = \"agent\"\nmode = \"direct\"\n[limits]\nwrites_per_minute = 2\nmax_write_bytes = 100\n";
     v.storage().write_atomic(&NotePath::new(POLICY_PATH), policy).unwrap();
     store.approve_policy(Some(&ContentHash::of(policy))).unwrap();
