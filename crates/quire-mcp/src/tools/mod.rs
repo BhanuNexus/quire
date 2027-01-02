@@ -236,7 +236,7 @@ pub trait Tool: Send + Sync {
 
 pub fn call_checked(tool: &dyn Tool, cx: &ToolCx<'_>, ext: &CallExt<'_>, args: &Value) -> ToolOutput {
     match arguments::check(tool.spec(), args) {
-        Ok(()) => tool.call_with(cx, ext, args),
+        Ok(()) => tool.call_with(cx, ext, &arguments::with_whole_numbers(tool.spec(), args)),
         Err(refused) => refused,
     }
 }

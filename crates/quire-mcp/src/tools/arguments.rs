@@ -23,6 +23,7 @@ const OLD_NAMES: &[OldNames] = &[
     OldNames { tool: "edit_section", names: &["heading"] },
 ];
 
+const LARGEST_EXACT_IN_A_FLOAT: f64 = 9_007_199_254_740_991.0;
 const LEAST_LIKENESS_TO_SUGGEST: f64 = 0.6;
 
 pub fn check(spec: &ToolSpec, args: &Value) -> Result<(), ToolOutput> {
@@ -36,6 +37,30 @@ pub fn check(spec: &ToolSpec, args: &Value) -> Result<(), ToolOutput> {
         }
     }
     Ok(())
+}
+
+pub fn with_whole_numbers(spec: &ToolSpec, args: &Value) -> Value {
+    let mut args = args.clone();
+    for (name, value) in args.as_object_mut().into_iter().flatten() {
+        let schema = &spec.input_schema["properties"][name.as_str()];
+        write_as_whole_number(schema, value);
+        for item in value.as_array_mut().into_iter().flatten() {
+            write_as_whole_number(&schema["items"], item);
+        }
+    }
+    args
+}
+
+fn write_as_whole_number(schema: &Value, value: &mut Value) {
+    if types_of(schema).contains(&"integer")
+        && let Some(whole) = whole_number(value)
+    {
+        *value = whole.into();
+    }
+}
+
+fn whole_number(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_f64().filter(|n| n.fract() == 0.0 && n.abs() <= LARGEST_EXACT_IN_A_FLOAT).map(|n| n as i64))
 }
 
 fn is_old_name(tool: &str, name: &str) -> bool {
@@ -92,7 +117,7 @@ fn types_of(schema: &Value) -> Vec<&str> {
 
 fn has_type(value: &Value, expected: &str, schema: &Value) -> bool {
     match expected {
-        "integer" => value.is_i64() || value.is_u64(),
+        "integer" => whole_number(value).is_some(),
         "number" => value.is_number(),
         "array" => value.is_array() || is_a_lone_item(value, schema),
         _ => type_name(value) == expected,
@@ -169,6 +194,16 @@ mod tests {
             let spec = registry.get(old.tool).unwrap().spec();
             assert!(old.names.iter().all(|name| spec.input_schema["properties"].get(name).is_none()), "{}", old.tool);
         }
+    }
+
+    #[test]
+    fn a_float_without_a_fraction_is_a_whole_number() {
+        let registry = ToolRegistry::standard();
+        let spec = registry.get("search").unwrap().spec();
+        let args = json!({"query": "rope", "limit": 5.0});
+        assert!(check(spec, &args).is_ok());
+        assert_eq!(with_whole_numbers(spec, &args), json!({"query": "rope", "limit": 5}));
+        assert!(check(spec, &json!({"query": "rope", "limit": 5.5})).is_err());
     }
 
     #[test]
