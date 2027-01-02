@@ -49,7 +49,8 @@ use crate::tokenize::FastHash;
 pub const DERIVE_VERSION: u32 = 1;
 /// The layout of `records.idx` and of a segment.
 /// 2: records in the hand-written codec (1 held them as JSON, never released).
-pub(crate) const FORMAT: u32 = 2;
+/// 3: a note's terms as one list of gaps and whole weights.
+pub(crate) const FORMAT: u32 = 3;
 /// Where the cache lives, vault-relative.
 pub const DIR: &str = ".quire/cache/index";
 const INDEX_FILE: &str = "records.idx";
@@ -175,8 +176,10 @@ pub(crate) fn encode_segment(ft: &FullText, entries: &[Entry<'_>]) -> Vec<u8> {
     let mut a = Writer::default();
     let mut b = Vec::new();
     for e in entries {
-        let content: Vec<(u32, u32)> = e.content.iter().map(|(t, n)| (ids[t], *n)).collect();
-        let bm25: Vec<(u32, f32)> = e.bm25.iter().map(|(t, f)| (ids[t], *f)).collect();
+        let mut content: Vec<(u32, u32)> = e.content.iter().map(|(t, n)| (ids[t], *n)).collect();
+        let mut bm25: Vec<(u32, f32)> = e.bm25.iter().map(|(t, f)| (ids[t], *f)).collect();
+        content.sort_unstable_by_key(|(t, _)| *t);
+        bm25.sort_unstable_by_key(|(t, _)| *t);
         encode_record(&mut a, e.rec, &content, &bm25, e.len);
         a.usize(e.source.len());
         b.extend_from_slice(e.source.as_bytes());
