@@ -85,8 +85,9 @@ pub(super) fn load_pins(root: &Path) -> Pins {
     std::fs::read(sync_dir(root).join("peers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-pub(super) fn save_pins(root: &Path, pins: &Pins) {
-    let _ = crate::atomic::write(&sync_dir(root).join("peers.json"), &serde_json::to_vec_pretty(pins).unwrap_or_default(), false);
+pub(super) fn save_pins(root: &Path, pins: &Pins) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(pins).map_err(|e| e.to_string())?;
+    crate::atomic::write(&sync_dir(root).join("peers.json"), &bytes, false).map_err(|e| format!("the devices' keys: {e}"))
 }
 
 /// The keys this device has: the keychain's key, of the epoch kept with it.
@@ -167,7 +168,8 @@ pub fn sync_devices_at(root: &Path) -> Result<SyncDevices, String> {
         .map_err(|e| e.to_string())?;
     let removed: BTreeSet<DeviceId> = fresh.removed.keys().cloned().collect();
     let list = admin::devices(admin, &p.cfg.space, &p.cfg.device, &fresh.keys, &mut p.pins, &removed).map_err(|e| e.to_string())?;
-    save_pins(root, &p.pins);
+    #[expect(clippy::let_underscore_must_use, reason = "the next pass reads and keeps them again, and says so if it can't")]
+    let _ = save_pins(root, &p.pins);
     Ok(SyncDevices {
         devices: list.into_iter().map(SyncDevice::from).collect(),
         upgraded: admin.level().map_err(|e| e.to_string())? >= HARDENED,
@@ -258,8 +260,8 @@ pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Res
     let done = admin::remove_device(admin, &r, &mut p.pins).map_err(|e| e.to_string())?;
     let mut keys = fresh.keys;
     keys.insert(done.record.epoch, done.key.clone());
-    store_keys(&p.cfg.space, &keys)?;
-    save_pins(root, &p.pins);
+    // The device is removed: its new recovery key is shown whatever can't be kept here.
+    let unkept = store_keys(&p.cfg.space, &keys).and_then(|()| save_pins(root, &p.pins)).err();
     let advice = if p.cfg.remote.is_some() {
         "Every device shares the storage key: make a new one, give it to the other devices (Update credentials…), and delete the old one. With a key per device, delete the removed device's key."
     } else if p.cfg.folder.is_some() {
@@ -270,7 +272,10 @@ pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Res
     Ok(DeviceRemoved {
         recovery_key: done.key.recovery_key().to_string(),
         left_out: done.left_out.into_iter().map(|d| d.0).collect(),
-        advice: advice.into(),
+        advice: unkept.map_or_else(
+            || advice.to_string(),
+            |e| format!("{advice} This device couldn't save the vault's new key yet ({e}); its next sync takes it again."),
+        ),
     })
 }
 

@@ -121,6 +121,10 @@ pub(super) struct Session {
     compacted: bool,
     /// Things to tell the person with the next pass's report (0.13.2).
     notices: Vec<String>,
+    /// The vault's newest key isn't in the keychain yet.
+    key_unkept: bool,
+    /// What this pass couldn't save of sync's keys and levels.
+    unsaved: Option<String>,
     /// When every note was last read again (Unix ms), and whether the next
     /// pass must do it now (`quire-cli sync once --verify`).
     verified_at: i64,
@@ -206,6 +210,8 @@ impl Session {
             key_news: false,
             key_stuck: None,
             compacted: false,
+            key_unkept: false,
+            unsaved: None,
             notices: opened.notices.into_iter().chain(selection_warnings).collect(),
             verified_at,
             verify: false,
@@ -222,6 +228,7 @@ impl Session {
     /// key (a device was removed), and give the transports what removed
     /// devices and older keys may no longer write.
     pub(super) fn refresh_keys(&mut self) {
+        self.unsaved = None;
         if let Link::Server(_) = &self.link
             && !Hardening::load(&self.root).device_token
         {
@@ -238,7 +245,8 @@ impl Session {
             }
             Ok(l) if l > h.level => {
                 h.level = l;
-                let _ = h.save(&self.root);
+                // Not kept: a lower level would pass unnoticed after a restart.
+                self.unsaved = h.save(&self.root).err();
             }
             Err(quire_sync::TransportError::Refused(why)) if why == folder::LOWERED => {
                 self.key_stuck = Some(why);
@@ -270,7 +278,7 @@ impl Session {
         };
         if !self.refreshed {
             // Once a session (a server before 0.13 has nowhere to put it).
-            let _ = quire_sync::admin::publish_self(
+            let said = quire_sync::admin::publish_self(
                 admin,
                 &self.cfg.space,
                 &self.cfg.device,
@@ -279,7 +287,7 @@ impl Session {
                 &self.keys,
                 &lanes(self.lane.as_ref()),
             );
-            self.refreshed = true;
+            self.refreshed = !matches!(said, Err(quire_sync::TransportError::Offline(_)));
         }
         let before = self.pins.clone();
         let Ok(r) = quire_sync::admin::refresh_keys_trusting(
@@ -297,16 +305,27 @@ impl Session {
             return;
         };
         self.key_news = false;
-        if self.pins != before {
-            harden::save_pins(&self.root, &self.pins);
+        if self.pins != before
+            && let Err(e) = harden::save_pins(&self.root, &self.pins)
+        {
+            // Read and saved again by the next pass.
+            self.pins = before;
+            self.key_news = true;
+            self.unsaved = Some(e);
         }
-        if r.keys.current() > self.keys.current() && harden::store_keys(&self.cfg.space, &r.keys).is_ok() {
+        if r.keys.current() > self.keys.current() || self.key_unkept {
+            let kept = harden::store_keys(&self.cfg.space, &r.keys);
+            self.key_unkept = kept.is_err();
+            self.key_news |= self.key_unkept;
+            if let Err(e) = kept {
+                self.unsaved = Some(format!("the vault's new key: {e}"));
+            }
             if let Some(k) = r.keys.current_raw() {
                 self.key = k.clone();
             }
             // A newer key: this device's record says so again, and vouches
             // for its lanes up to here.
-            let _ = quire_sync::admin::publish_self(
+            let said = quire_sync::admin::publish_self(
                 admin,
                 &self.cfg.space,
                 &self.cfg.device,
@@ -315,6 +334,7 @@ impl Session {
                 &r.keys,
                 &lanes(self.lane.as_ref()),
             );
+            self.refreshed = !matches!(said, Err(quire_sync::TransportError::Offline(_)));
         }
         self.keys = r.keys.clone();
         self.engine.set_keys(r.keys.clone());
@@ -468,7 +488,8 @@ impl Session {
         scrub_locked_text(&self.store.vault, &mut self.engine.state);
         let vault = self.store.vault.clone();
         let locked = move |p: &str| in_locked_folder(&vault, p);
-        let mut saved = self.journal.commit(&self.engine.state, self.verified_at, &locked).map(|_| ());
+        let committed = self.journal.commit(&self.engine.state, self.verified_at, &locked).map(|_| ());
+        let mut saved = self.unsaved.take().map_or(Ok(()), Err).and(committed);
         self.notices.extend(self.bases.take_notice());
         if res.is_ok() {
             self.store.remember_unselected();
@@ -523,23 +544,29 @@ impl Session {
                 self.store.shared = true;
             }
         }
+        let mut held_unsaved = None;
         match &res {
             // Sent, or nothing to send any more (the notes came back).
             Ok(_) if held.is_some() => {
                 let _ = std::fs::remove_file(sync_dir(root).join(HELD_DELETES));
             }
-            Err(quire_sync::SyncError::ManyDeletes { notes, .. }) => HeldDeletes::new(notes, false).keep(root, held.as_ref()),
-            Err(quire_sync::SyncError::SettingsDeletes { notes }) => HeldDeletes::new(notes, true).keep(root, held.as_ref()),
+            Err(quire_sync::SyncError::ManyDeletes { notes, .. }) => {
+                held_unsaved = HeldDeletes::new(notes, false).keep(root, held.as_ref()).err();
+            }
+            Err(quire_sync::SyncError::SettingsDeletes { notes }) => {
+                held_unsaved = HeldDeletes::new(notes, true).keep(root, held.as_ref()).err();
+            }
             _ => {}
         }
         // Another device turned on sharing vault settings: remember it here.
         if self.store.shared && !self.cfg.shared_state {
-            self.cfg.shared_state = true;
             // Only that switch: the rest of the file stays as it is now.
-            if let Some(mut now) = SyncConfig::load(&self.root) {
+            let noted = SyncConfig::load(&self.root).map_or(Ok(()), |mut now| {
                 now.shared_state = true;
-                let _ = now.save(&self.root);
-            }
+                now.save(&self.root)
+            });
+            self.cfg.shared_state = noted.is_ok();
+            saved = saved.and(noted);
         }
         if res.is_ok() && self.shares_state() {
             import_review(&self.agent);
@@ -585,6 +612,19 @@ impl Session {
             // can't be read): said, and tried again slowly.
             Err(e @ quire_sync::SyncError::Bases(_)) => {
                 (SyncStatus::Error(e.to_string()), None, Duration::from_mins(5).min(poll.max(Duration::from_mins(1))))
+            }
+            // Without the list there is nothing to choose "Send these deletes" for.
+            Err(e @ (quire_sync::SyncError::ManyDeletes { .. } | quire_sync::SyncError::SettingsDeletes { .. }))
+                if held_unsaved.is_some() =>
+            {
+                (
+                    SyncStatus::Error(format!(
+                        "{e}. Quire couldn't save the list of them ({}), so they can't be sent yet; sync tries again.",
+                        held_unsaved.unwrap_or_default()
+                    )),
+                    None,
+                    Duration::from_mins(5).min(poll.max(Duration::from_secs(30))),
+                )
             }
             Err(e @ (quire_sync::SyncError::ManyDeletes { .. } | quire_sync::SyncError::SettingsDeletes { .. })) => (
                 SyncStatus::Error(format!(

@@ -53,10 +53,8 @@ impl HeldDeletes {
     /// Keep this set as the one held back, unless it is what `before`
     /// holds already (keeping its approval). A different set (more went
     /// missing, or others than were allowed) is asked again from scratch.
-    pub(super) fn keep(self, root: &Path, before: Option<&Self>) {
-        if before.is_none_or(|h| h.notes != self.notes) {
-            let _ = self.save(root);
-        }
+    pub(super) fn keep(self, root: &Path, before: Option<&Self>) -> Result<(), String> {
+        if before.is_none_or(|h| h.notes != self.notes) { self.save(root) } else { Ok(()) }
     }
 
     /// What identifies this set for an approval.

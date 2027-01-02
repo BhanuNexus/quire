@@ -879,6 +879,51 @@ fn many_deletes_wait_until_the_person_allows_them() {
     assert!(sync_allow_deletes_at(&va, &seen).is_err(), "nothing held back now");
 }
 
+/// A folder in the way of `.quire/sync/<name>`, so it can't be written or removed as a file.
+fn block(root: &Path, name: &str) -> PathBuf {
+    let p = sync_dir(root).join(name);
+    std::fs::create_dir_all(p.join("x")).unwrap();
+    p
+}
+
+#[test]
+fn held_deletes_that_cant_be_listed_say_so() {
+    let (_dir, va, _, target) = setup_dirs();
+    for i in 0..20 {
+        std::fs::write(va.join(format!("{i:02}.md")), format!("note {i}\n")).unwrap();
+    }
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_once_at(&va).unwrap();
+    for i in 0..12 {
+        std::fs::remove_file(va.join(format!("{i:02}.md"))).unwrap();
+    }
+    let blocked = block(&va, "held-deletes.json");
+    let err = sync_once_at(&va).unwrap_err();
+    assert!(err.contains("couldn't save the list of them") && !err.contains("choose Send these deletes"), "{err}");
+    std::fs::remove_dir_all(blocked).unwrap();
+    assert!(sync_once_at(&va).unwrap_err().contains("choose Send these deletes"));
+}
+
+/// The level and the devices' keys seen are what a later pass checks
+/// against, so a pass that can't keep them says so and the next tries again.
+#[test]
+fn sync_keys_and_levels_that_cant_be_saved_are_told() {
+    let (_dir, va, _, target) = setup_dirs();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    for name in ["hardening.json", "peers.json"] {
+        let file = sync_dir(&va).join(name);
+        if file.exists() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        block(&va, name);
+        let err = sync_once_at(&va).unwrap_err();
+        assert!(err.contains("Couldn't save what sync did"), "{name}: {err}");
+        std::fs::remove_dir_all(&file).unwrap();
+        sync_once_at(&va).unwrap();
+        assert!(file.is_file(), "{name}");
+    }
+}
+
 /// A vault synced by Quire 0.13 (its `state.json`) moves to the 0.14
 /// record on its first pass: nothing is sent or copied, and merges still
 /// find their base (`docs/design/0.14-sync-speed.md` §3.7).
