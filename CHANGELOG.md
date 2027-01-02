@@ -12,8 +12,10 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - The first start after updating reads every note once; later starts use the new cache.
 - Quire 0.14 and 0.15 sync with each other. Update all your devices to have untrusted notes marked on each of them, as 0.14 ignores the mark.
 - Quire now keeps a list of the notes agents read in the last 30 days, on this device only. Settings → Agents turns it off and erases it.
-- An agent setup or script that passes an argument a tool doesn't know now gets an error that names the nearest right one. Who wrote a note can now be `unknown` where agents were told `human`.
+- An agent setup or script that passes an argument a tool doesn't know now gets an error. Who wrote a note can now be `unknown` where agents were told `human`.
 - The Linux archives of the app end in `.tar.xz` instead of `.tar.gz`; change any script that downloads them. The sync server's archive is still `.tar.gz`.
+- On a Linux machine without sound, such as a server, the full edition's `quire-cli` from the archive or AppImage now needs the `libasound2` package. Quire Lite's doesn't.
+- A request to an AI provider no longer follows a redirect. If your provider's address has moved, Quire says so and you change it in Settings.
 
 ### Added
 
