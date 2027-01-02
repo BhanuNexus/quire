@@ -7,6 +7,7 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use quire_vault::{ContentHash, NotePath};
+use serde::{Deserialize, Serialize};
 
 use crate::actor::{Actor, ActorKind, HOUR_MS, Op, SourceRef, Trust};
 use crate::ledger::{Ledger, LedgerEntry, LedgerQuery, LogStamp};
@@ -24,10 +25,12 @@ const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(50);
 const SOURCES_PER_CHANGE: usize = 16;
 const VERSIONS_TO_SEARCH: usize = 50;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Given {
-    source: SourceRef,
-    at: i64,
-    recorded: bool,
+    pub source: SourceRef,
+    pub at: i64,
+    #[serde(skip)]
+    pub recorded: bool,
 }
 
 #[derive(Default)]
@@ -63,18 +66,28 @@ impl AgentStore {
         if trust.is_trusted() && !logged {
             return trust;
         }
-        let source = SourceRef { version: Some(version), trust, ..SourceRef::note(path) }.seen_reading();
-        let mut given = self.given();
-        let list = given.entry(actor.id.clone()).or_default();
-        list.retain(|g| now - g.at < GIVEN_MS && (g.source.uri != source.uri || g.source.trust != trust));
-        list.push(Given { source, at: now, recorded: false });
+        self.remember_giving(actor, SourceRef { version: Some(version), trust, ..SourceRef::note(path) });
+        trust
+    }
+
+    pub fn gave_web_page(&self, actor: &Actor, url: &str) {
+        self.remember_giving(actor, SourceRef { trust: Trust::Untrusted, ..SourceRef::uri(url) });
+    }
+
+    fn remember_giving(&self, actor: &Actor, source: SourceRef) {
+        let (now, trust, source) = (self.now_ms(), source.trust, source.seen_reading());
+        let given = Given { source, at: now, recorded: false };
+        self.remember_in_sessions(actor, &given);
+        let mut all = self.given();
+        let list = all.entry(actor.id.clone()).or_default();
+        list.retain(|g| now - g.at < GIVEN_MS && (g.source.uri != given.source.uri || g.source.trust != trust));
+        list.push(given);
         let mut extra = list.iter().filter(|g| g.source.trust == trust).count().saturating_sub(GIVEN_MAX);
         list.retain(|g| {
             let too_old = extra > 0 && g.source.trust == trust;
             extra -= usize::from(too_old);
             !too_old
         });
-        trust
     }
 
     pub fn read_log(&self, since_ms: i64) -> Vec<LedgerEntry> {
@@ -97,13 +110,7 @@ impl AgentStore {
         if writer.kind != ActorKind::Agent {
             return sources;
         }
-        let now = self.now_ms();
-        let mut given = self.given();
-        let recent = given.get_mut(&writer.id).into_iter().flatten().filter(|g| now - g.at < GIVEN_MS).rev();
-        let (trusted, untrusted): (Vec<&mut Given>, Vec<&mut Given>) = recent.partition(|g| g.source.trust.is_trusted());
-        let untrusted_first = untrusted.into_iter().chain(trusted.into_iter().filter(|g| !g.recorded));
-        for g in untrusted_first.take(SOURCES_PER_CHANGE) {
-            g.recorded = true;
+        for g in self.take_given(writer) {
             if let Some(also_named) = sources.iter_mut().find(|s| s.uri == g.source.uri) {
                 if also_named.was_read() && !also_named.trust.is_trusted() {
                     continue;
@@ -112,10 +119,26 @@ impl AgentStore {
                 also_named.trust = g.source.trust;
                 also_named.other.insert("read".into(), true.into());
             } else {
-                sources.push(g.source.clone());
+                sources.push(g.source);
             }
         }
         sources
+    }
+
+    fn take_given(&self, writer: &Actor) -> Vec<Given> {
+        let now = self.now_ms();
+        let mut in_memory = self.given();
+        let remembered = in_memory.get_mut(&writer.id).into_iter().flatten();
+        let mut all: Vec<Given> = remembered.map(|g| Given { recorded: std::mem::replace(&mut g.recorded, true), ..g.clone() }).collect();
+        drop(in_memory);
+        all.extend(self.given_in_sessions(writer));
+        all.retain(|g| now - g.at < GIVEN_MS && !(g.recorded && g.source.trust.is_trusted()));
+        all.sort_by_key(|g| (g.source.trust.is_trusted(), std::cmp::Reverse(g.at)));
+        let mut seen = HashSet::new();
+        all.retain(|g| seen.insert((g.source.uri.clone(), g.source.trust.is_trusted())));
+        all.truncate(SOURCES_PER_CHANGE);
+        self.remember_recording(writer, &all);
+        all
     }
 
     fn with_trust(&self, source: &SourceRef) -> SourceRef {

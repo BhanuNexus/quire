@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use quire_markdown::frontmatter;
 use quire_vault::{ContentHash, NotePath, Vault};
@@ -18,6 +18,7 @@ use crate::ledger::{Ledger, LedgerEntry, LedgerQuery};
 use crate::origin_store::{Given, OriginCache};
 use crate::policy::{Mode, OpKind, POLICY_PATH, Policy, Route, Widening, ZoneRole, hard_rule, rank, stricter_limits, strictest, widenings};
 use crate::proposal::{Proposal, ProposalFilter, ProposalStore, ProposalSummary};
+use crate::sessions::Session;
 use crate::vault_path::{Resolved, resolve_in};
 
 const LAST_WRITER_WITHIN_MS: i64 = 90 * DAY_MS;
@@ -134,6 +135,7 @@ struct Inner {
     tags: Mutex<TagCache>,
     rules: Mutex<HashMap<String, Arc<Rules>>>,
     given: Mutex<HashMap<String, Vec<Given>>>,
+    only_session: OnceLock<Session>,
     origins: Mutex<OriginCache>,
     decider: RwLock<Option<Actor>>,
 }
@@ -231,6 +233,7 @@ impl AgentStore {
                 tags: Mutex::new(HashMap::new()),
                 rules: Mutex::new(HashMap::new()),
                 given: Mutex::new(HashMap::new()),
+                only_session: OnceLock::new(),
                 origins: Mutex::new(OriginCache::default()),
                 decider: RwLock::new(None),
             }),
@@ -484,6 +487,14 @@ impl AgentStore {
 
     pub fn decided_from_command_line(&self) {
         *self.inner.decider.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Actor::command_line(&self.device().id));
+    }
+
+    pub fn works_for_one_session(&self, session: &Session) {
+        self.inner.only_session.get_or_init(|| session.clone());
+    }
+
+    pub(crate) fn only_session(&self) -> Option<&Session> {
+        self.inner.only_session.get()
     }
 
     pub(crate) fn decider(&self) -> Actor {

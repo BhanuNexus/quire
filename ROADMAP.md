@@ -19,7 +19,7 @@ Each step is tried with real people before the next one starts. If it doesn't he
 | Order | Step | What you get |
 |---|---|---|
 | Now | **Honest record** | Quire never says a person wrote or approved something when it doesn't know. A claim from an untrusted page stays marked when an agent copies it, and an agent never overwrites what you are saving. Each sentence keeps a record of who wrote it and from what, and you can mark it as checked. |
-| Next | **Guard** | See, explain and undo what agents did in a folder of Markdown files, whichever editor you use. First for Claude Code. |
+| Next | **Guard** | See, explain and undo what agents did in a folder of Markdown files, whichever editor you use. First for Claude Code, from the command line: [how to turn it on](docs/agents.md#agents-that-edit-the-files-themselves). |
 | Then | **Take it back** | Mark a belief false, find everything that rests on it, and repair it. Guesses about what rests on what are always marked as guesses. |
 | Later | **Reality check** | A sentence can carry a check against a page, a file, a number or a date, and turns red when the world has moved. |
 | Exploring | **Signed work file** | Agents draft, a professional signs each figure, and a changed source reopens the conclusion. |

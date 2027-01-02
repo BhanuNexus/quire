@@ -26,7 +26,8 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 | `batch` | shared by every entry of one batch; undone together |
 | `from` | on `accept`, `reject` (and a rename or delete accepted from a proposal): the agent whose suggestion it was |
 | `sources`, `made`, `bulk`, `gone`, `trust` | where the text came from (below); since 0.15 |
-| `during` | on `observe` and `session`: the ids of the sessions under way |
+| `during` | on `observe` and `session`: the ids of the sessions under way; on any other `op`: the sessions of the agent that did it |
+| `by_command` | `true` on an `observe` made while a shell command of the sessions in `during` ran |
 
 Optional fields are left out. Readers skip unparsable lines and lines with
 `v` above 1.
@@ -92,7 +93,15 @@ A statement's name is made from its words: [statements.md](statements.md).
 
 A session under way is `.quire/agent/sessions/<id>.json` (`id`, `agent`,
 `started`) and `<id>.notes` (each note's path and content hash at the start).
-Both are removed when it ends, or after 24 hours.
+Beside them, when the agent's tools are watched:
+
+| File | Holds |
+|---|---|
+| `<id>.tool.<call>` | a tool call under way, and the note it writes. Ignored after 15 minutes |
+| `<id>.reads` | JSON lines: what the agent read and no write has used yet |
+| `<id>.told` | the time of the newest change the person was told about |
+
+All are removed when the session ends, or after 24 hours.
 
 **Trust of a statement.** It is untrusted when an entry that made it, or that
 made one it continues (`was`, followed back), has `trust: untrusted`, an

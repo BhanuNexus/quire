@@ -70,4 +70,5 @@ quire-assistant, quire-cli. Edition: both (P5).
 ## Read first (only when changing that area)
 - `DECISIONS.md`: why paths, policy, writing, review, undo and sharing between devices work as they do.
 - `docs/design/0.9.md` §A.2 to §A.4 (zones, trust, proposals; current), `docs/design/0.10-agentsync.md` and `docs/formats/shared-review.md` (shared review),
-  `docs/design/0.11-secure.md` (connections, locked folders), `docs/design/0.15-origins.md` (statements, trust, checks, sessions).
+  `docs/design/0.11-secure.md` (connections, locked folders), `docs/design/0.15-origins.md` (statements, trust, checks, sessions),
+  `docs/design/0.15-guard.md` (`tool_watch.rs`, `session_report.rs`: changes an agent makes with its own tools).

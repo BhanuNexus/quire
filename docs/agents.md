@@ -392,7 +392,7 @@ quire-cli agent show <vault> <id>                one, with its diff
 quire-cli agent accept|reject <vault> <id> [--hunks h1,h2]
 quire-cli agent log <vault> [--actor ID] [--since 2h]   every device's, with shared review history
 quire-cli agent revert <vault> --actor ID [--since 2h] [--write]
-quire-cli agent revert <vault> --session S [--write]   what changed outside Quire during a session
+quire-cli agent revert <vault> --session S [--write]   what changed during a session
 quire-cli agent session start <vault> --agent NAME [--id S]
 quire-cli agent session end <vault> <S>          what changed, and how to undo it
 quire-cli sync share <vault> on|off               share suggestions and runs between devices
@@ -403,25 +403,58 @@ quire-cli skill install <dir> --from <file> [--yes]   someone else's skill, afte
 
 ### Agents that edit the files themselves
 
-An agent with a shell can change notes without asking Quire. Start a session
-before it works and end it after, and Quire logs what changed in between, so it
-can be undone as one. In Claude Code, two hooks in `.claude/settings.json` do it,
-here for a vault that is the project's folder:
+Claude Code and other agents with a shell can change notes without asking
+Quire. **Guard** records what Claude Code does to a folder of Markdown files,
+whichever editor you use, and lets you take it back:
 
-```json
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command",
-      "command": "quire-cli agent session start \"$CLAUDE_PROJECT_DIR\" --agent claude-code --id \"$(jq -r .session_id)\""}]}],
-    "SessionEnd": [{"hooks": [{"type": "command",
-      "command": "quire-cli agent session end \"$CLAUDE_PROJECT_DIR\" \"$(jq -r .session_id)\"", "timeout": 60}]}]
-  }
-}
+```
+quire-cli guard on ~/notes              then start Claude Code in that folder
+quire-cli guard report                  what the last session changed, and what it removed that may be yours
+quire-cli guard undo [note.md …]        what undo would do; add --write to do it
+quire-cli guard why Plan.md:12          who wrote this line, when and from what
+quire-cli guard sessions                the last sessions
+quire-cli guard off ~/notes
 ```
 
-A change is logged as made outside Quire during that session, not as the
-agent's: you, or another program, may have made it. A session that is never
-ended is forgotten after 24 hours.
+They work in the folder you are in, or below it; `--in <folder>` names another,
+and `--session` an earlier session. After a turn in which Claude changed notes,
+Claude Code shows one line that says how many. Undo keeps what you wrote since;
+where both changed the same lines, it leaves a suggestion to review in Quire.
+
+`guard on` adds hooks to `.claude/settings.local.json` in that folder and keeps
+the rest of the file. It doesn't change your notes. Old versions and the record
+are in `.quire`, which it keeps out of Git when the folder is in a repository.
+Claude Code must start in the folder itself: started above or below it, it
+doesn't see the hooks.
+
+What Guard can tell:
+
+* **Edits by Claude's own tools** are logged as Claude Code's.
+* **What changes while Claude's shell command runs** is most likely that
+  command's work. The report marks it, and undo takes it back: if you typed in a
+  note during a long command, read the preview first. Time spent waiting for your
+  permission doesn't count as running.
+* **What changes at any other time** may be yours. The report lists it apart, and
+  undo leaves it, unless you add `--all`. A command Claude left running in the
+  background is seen this way too, and so is a command you stopped.
+* **What Claude read** counts when it used its own tools, when a shell command or
+  its output names the note, and when a command such as `curl` fetches a page. A
+  script that opens notes by itself and a page fetched through another MCP server
+  aren't seen, so a sentence can lack a source it had.
+* **A note that isn't UTF-8 text** can't be brought back.
+* Guard never stops Claude. To limit what an agent may change, connect it
+  [through Quire](#connecting).
+
+For another agent, start a session before it works and end it after. What
+changed in between can be undone as one:
+
+```
+quire-cli agent session start ~/notes --agent NAME --id S
+quire-cli agent session end ~/notes S
+```
+
+A session that is never ended is forgotten after 24 hours; what was logged
+stays.
 
 ## Measuring retrieval
 
