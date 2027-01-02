@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Per-note semantic updates and the background refit
-//! (`docs/design/0.14-index-startup.md` §3.3, §6): rows are folded in with the
-//! current model, a refit equals a fresh build, quality holds after 10 %
-//! of the notes changed, and an agent view's fit-set rule holds across the
-//! long window between refits.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,7 +16,6 @@ fn np(s: &str) -> NotePath {
     NotePath::new(s)
 }
 
-/// A small xorshift: tests are deterministic.
 struct Rng(u64);
 
 impl Rng {
@@ -51,15 +45,11 @@ fn text(rng: &mut Rng) -> String {
     s
 }
 
-/// Every passage of the notes the service holds, in no order.
 fn chunks_now(svc: &IndexService) -> Vec<Chunk> {
     let ix = svc.read();
     ix.paths().iter().flat_map(|p| chunk_note(p, ix.source(p).unwrap_or_default())).collect()
 }
 
-/// `docs/design/0.14-index-startup.md` §6, the property: after random edits (no refit) every row is what the
-/// current model gives its passage's text, and the rows are the notes'
-/// passages; after a refit the index equals a fresh build exactly.
 #[test]
 fn rows_are_folded_in_and_a_refit_equals_a_fresh_build() {
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
@@ -85,7 +75,6 @@ fn rows_are_folded_in_and_a_refit_equals_a_fresh_build() {
             for (id, p) in sem.passages() {
                 let t = sem.passage_text(id, &ix).expect("the passage is in its note");
                 assert_eq!(sem.row_bits(id), sem.row_bits_for(&t), "round {round}: {} at {}", p.path, p.range.start);
-                // The note → rows map finds the same row (S3).
                 let found: Option<Vec<u32>> = sem.vector_of(&p.path, p.range.start).map(|v| v.iter().map(|x| x.to_bits()).collect());
                 assert_eq!(found, sem.row_bits(id), "round {round}: vector_of {}", p.path);
                 places.push((p.path.clone(), p.range.start));
@@ -97,7 +86,6 @@ fn rows_are_folded_in_and_a_refit_equals_a_fresh_build() {
             assert_eq!(places, want, "round {round}: the rows are the notes' passages");
         }
     }
-    // A refit on demand; the rule may have refitted on the way (a tenth of this small vault changed).
     let before = svc.semantic_fits();
     assert!(before >= fits);
     svc.refit_semantic();
@@ -106,8 +94,6 @@ fn rows_are_folded_in_and_a_refit_equals_a_fresh_build() {
     assert_eq!(svc.semantic().expect("built").rows_text(), fresh.rows_text(), "a refit is a fresh build, bit for bit");
 }
 
-/// The refit rule (`docs/design/0.14-index-startup.md` §3.3): 10 % of the passages (at least 8) changed, or
-/// idle 10 minutes with the fit older than 6 hours and something changed.
 #[test]
 fn the_refit_rule() {
     let now = std::time::Instant::now();
@@ -132,7 +118,6 @@ fn the_refit_rule() {
     assert!(!s.due(10_000, now + 5 * hour), "idle, but the fit is younger than 6 hours");
     s.since_fit(0);
     assert!(!s.due(10_000, later), "idle and old, but nothing changed");
-    // A passage the model knows too few words of: a refit once ten fit times have passed.
     let mut s = crate::actor::refit_probe(now);
     s.since_fit(1);
     s.blind(1, std::time::Duration::from_secs(20));
@@ -142,16 +127,12 @@ fn the_refit_rule() {
     assert!(s.due(10_000, now), "a fit under 100 ms: at once");
     s.blind(0, std::time::Duration::from_millis(5));
     assert!(!s.due(10_000, now), "nothing blind");
-    // Never within a minute of the last refit that had blind passages.
     s.blind(1, std::time::Duration::from_millis(5));
     s.blind_refit_at(now);
     assert!(!s.due(10_000, now + std::time::Duration::from_secs(59)));
     assert!(s.due(10_000, now + std::time::Duration::from_mins(1)));
 }
 
-/// A note of words no other passage has stays blind after its refit (with
-/// 40 or more passages a word in one passage only is left out of the
-/// model): saving it again, as it was or edited, brings no second refit.
 #[test]
 fn a_note_still_blind_after_its_refit_brings_no_more() {
     let svc = IndexService::spawn();
@@ -177,8 +158,6 @@ fn a_note_still_blind_after_its_refit_brings_no_more() {
     assert_eq!(svc.semantic_fits(), fits + 1, "edited, within a minute: no refit");
 }
 
-/// A passage blind after the fit that saw it doesn't count as blind again;
-/// the same passage edited does.
 #[test]
 fn a_passage_blind_at_its_fit_counts_once() {
     let topics = ["Tomatoes and beans grow in the sunny garden bed.", "Sourdough bread needs a slow rise and a hot oven."];
@@ -194,8 +173,6 @@ fn a_passage_blind_at_its_fit_counts_once() {
     assert_eq!(s.blind_among(&fit, &unique(" grelvish")), 1, "edited");
 }
 
-/// A note on a new subject (the model knows few of its words) is refitted
-/// in soon; one in the vault's own words stays folded in.
 #[test]
 fn a_note_the_model_is_blind_to_brings_a_refit() {
     let svc = IndexService::spawn();
@@ -218,8 +195,6 @@ fn a_note_the_model_is_blind_to_brings_a_refit() {
     assert!(svc.semantic().expect("built").fitted().iter().any(|p| p.as_str() == "Launch.md"));
 }
 
-/// Recall@10 of topic queries over passages, relevant = the topic's notes:
-/// each of the topic's first `queries` words alone.
 fn recall(sem: &SemanticIndex, topics: &[(&str, &[&str])], label: &BTreeMap<NotePath, usize>, queries: usize) -> f32 {
     let (mut total, mut n) = (0.0, 0);
     for (t, (_, words)) in topics.iter().enumerate() {
@@ -233,9 +208,6 @@ fn recall(sem: &SemanticIndex, topics: &[(&str, &[&str])], label: &BTreeMap<Note
     total / n as f32
 }
 
-/// `docs/design/0.14-index-startup.md` §6, quality: after 10 % of the notes changed and were folded in (some of
-/// their words new to the model), recall@10 of topic queries is within 5
-/// points of a fresh fit's.
 #[test]
 fn quality_after_ten_percent_changed_is_within_five_points() {
     let topics: &[(&str, &[&str])] = &[
@@ -256,7 +228,6 @@ fn quality_after_ten_percent_changed_is_within_five_points() {
         ),
     ];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    // A note on topic `t` with words `lo..hi` of its list, half of its words off topic.
     let note = |rng: &mut Rng, t: usize, lo: usize, hi: usize| -> String {
         let words = &topics[t].1[lo..hi];
         let w: Vec<&str> =
@@ -273,7 +244,6 @@ fn quality_after_ten_percent_changed_is_within_five_points() {
     }
     let chunks = |files: &BTreeMap<NotePath, String>| -> Vec<Chunk> { files.iter().flat_map(|(p, s)| chunk_note(p, s)).collect() };
     let before = SemanticIndex::fit_lsa(chunks(&files));
-    // 10 % of the notes change topic, half their topic words new to the model, and are folded in.
     let mut changed = Vec::new();
     for i in 0..40 {
         let p = np(&format!("T{}.md", i * 10 + 3));
@@ -292,8 +262,6 @@ fn quality_after_ten_percent_changed_is_within_five_points() {
     assert!((r_fold - r_fresh).abs() <= 0.05, "folded in {r_fold}, fresh {r_fresh}");
 }
 
-/// f16 rows rank as f32 rows would, but for near-ties: the top hit of each
-/// query is the same, and scores stay within f16 rounding.
 #[test]
 fn compact_rows_score_like_f32() {
     let mut rng = Rng(7);
@@ -327,14 +295,9 @@ fn f16_round_trips() {
     assert!(f16_value(f16_bits(1e6)).is_infinite());
 }
 
-/// Fable's review, F1 and the long window: a hidden note deleted after the
-/// fit loses its rows at once (a per-note update, no refit), but stays in
-/// the model's fitted list, so a view that hides it searches by keyword
-/// only across any number of later saves, until a refit without it.
 #[test]
 fn a_removed_hidden_note_stays_fitted_until_a_refit() {
     let svc = IndexService::spawn();
-    // Enough notes that 20 saves stay under a tenth of the passages (no refit by the rule).
     let mut files: Vec<(String, String)> = vec![
         ("Cars.md".into(), "# Cars\nThe car engine needs oil. A vehicle with a strong engine drives fast on the road.".into()),
         ("Autos.md".into(), "# Autos\nMy automobile is a vehicle with a loud engine; the road trip was long.".into()),
@@ -354,8 +317,6 @@ fn a_removed_hidden_note_stays_fitted_until_a_refit() {
     assert!(sem.passages().all(|(_, p)| !p.path.as_str().starts_with("Private/")), "its rows went");
     assert!(sem.fitted().iter().any(|p| p.as_str() == "Private/s.md"), "it stays fitted");
     for i in 0..20 {
-        // Mostly the filler's words: a note on a new subject is refitted at once where a fit
-        // takes under 0.1 s (`refit_due`), so the outcome would depend on the machine's speed.
         svc.upsert(np(&format!("Day {i}.md")), format!("# Day {i}\nThe automobile engine and the road. {}", WORDS.join(" ")));
         svc.flush_semantic();
         for key in [[1; 32], [2 + u8::try_from(i).unwrap_or(0); 32]] {
@@ -366,8 +327,6 @@ fn a_removed_hidden_note_stays_fitted_until_a_refit() {
         }
     }
     assert_eq!(svc.semantic_fits(), 1, "no refit on the save path");
-    // The vault loaded again (a new build) while the old model still serves: its fit set is made
-    // again from the model's fitted list, not its rows (which no longer hold the note).
     let (go, wait) = crossbeam_channel::unbounded::<()>();
     svc.set_fit_hook(Some(Arc::new(move || {
         let _ = wait.recv();
@@ -387,8 +346,6 @@ fn a_removed_hidden_note_stays_fitted_until_a_refit() {
     assert!(svc.scoped([1; 32], Arc::clone(&no_private)).semantic().is_some(), "refitted without it");
 }
 
-/// Fable's review, F2: a view's answer is kept for the fit set, so a second
-/// search asks the predicate nothing about fitted notes that left.
 #[test]
 fn a_second_search_makes_no_storage_call() {
     let svc = IndexService::spawn();
@@ -419,13 +376,9 @@ fn a_second_search_makes_no_storage_call() {
     assert_eq!(calls.load(Ordering::Relaxed), first, "later searches ask nothing");
 }
 
-/// Fable's review of I2a, B2: a model fitted while a folder now locked was
-/// open serves no view, though the note's old path is one the view may read
-/// (a readable note moved into a locked folder).
 #[test]
 fn a_tainted_model_serves_no_view() {
     let svc = IndexService::spawn();
-    // Made after the service, so dropped first: a held fit is let go if the test fails.
     let (go, wait) = crossbeam_channel::unbounded::<()>();
     svc.set_fit_hook(Some(Arc::new(move || {
         let _ = wait.recv();
@@ -440,13 +393,11 @@ fn a_tainted_model_serves_no_view() {
     svc.flush_semantic();
     let all: Visible = visible(|_: &NotePath, _: &[String]| true);
     assert!(svc.scoped([1; 32], Arc::clone(&all)).semantic().is_some());
-    // Plan.md moves into a folder, which is then locked; the index hears of the move after.
     vault.storage().write_bytes_atomic(&np("Locked/Plan.md"), b"# Plan\nThe automobile plan.").unwrap();
     vault.storage().write_bytes_atomic(&np(&format!("Locked/{}", quire_vault::lock::KEY_FILE)), b"{}").unwrap();
     svc.remove(np("Plan.md"));
     svc.upsert(np("Locked/Plan.md"), "# Plan\nThe automobile plan.".into());
     svc.flush();
-    // The refit waits for a go: meanwhile the model is tainted.
     let start = std::time::Instant::now();
     while !svc.semantic().is_some_and(|m| m.is_tainted()) {
         assert!(start.elapsed() < std::time::Duration::from_secs(20), "the model is marked tainted");
@@ -460,9 +411,6 @@ fn a_tainted_model_serves_no_view() {
     assert!(svc.scoped([3; 32], all).semantic().is_some());
 }
 
-/// Fable's review of I2a, S1: a small vault refits once a tenth of its
-/// passages changed (the floor is a handful, not 256), so a new vault does
-/// not fold everything into the vocabulary of its first few notes.
 #[test]
 fn a_small_vault_refits_after_a_tenth_changed() {
     let notes: Vec<(String, String)> =
@@ -472,7 +420,6 @@ fn a_small_vault_refits_after_a_tenth_changed() {
     svc.load(Vault::in_memory(&refs));
     svc.flush_semantic();
     assert_eq!(svc.semantic_fits(), 1);
-    // Ten new notes with new words: a quarter of the passages, over a tenth.
     for i in 0..10 {
         svc.upsert(np(&format!("New {i}.md")), format!("# New {i}\nGardens, tomatoes and the harvest in autumn, entry {i}."));
     }

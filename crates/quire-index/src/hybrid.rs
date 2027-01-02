@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hybrid retrieval: BM25 keywords fused with semantic similarity by
-//! reciprocal-rank fusion, so exact matches stay on top while passages that
-//! only match by meaning still surface.
 
 use std::collections::HashMap;
 
@@ -11,9 +8,7 @@ use quire_vault::NotePath;
 use crate::actor::IndexService;
 use crate::fulltext::{Query, snippet};
 
-/// RRF constant; 60 is the value from the original paper and works well.
 const RRF_K: f32 = 60.0;
-/// Minimum cosine for a passage to appear without any keyword match.
 const MEANING_THRESHOLD: f32 = 0.2;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,16 +18,12 @@ pub struct HybridHit {
     pub score: f32,
     pub snippet: String,
     pub highlights: Vec<std::ops::Range<usize>>,
-    /// Section of the best-matching passage.
     pub heading: Option<String>,
-    /// Byte offset of the best passage (jump target).
     pub offset: Option<usize>,
-    /// Found by meaning only, not by keywords.
     pub by_meaning: bool,
 }
 
 fn passage_snippet(text: &str, width: usize) -> String {
-    // Drop the "Title — Heading" context line added for embedding.
     let body = text.split_once('\n').map_or(text, |(_, b)| b).replace('\n', " ");
     if body.chars().count() <= width {
         return body;
@@ -42,14 +33,10 @@ fn passage_snippet(text: &str, width: usize) -> String {
 }
 
 impl IndexService {
-    /// Keyword + meaning search over notes. Falls back to keywords only
-    /// while the semantic index is still building.
     pub fn hybrid_search(&self, query: &str, limit: usize) -> Vec<HybridHit> {
         self.hybrid_search_where(query, limit, &|_| true)
     }
 
-    /// [`Self::hybrid_search`] over the notes `keep` accepts: the `limit`
-    /// best of those, so other notes take no places.
     pub fn hybrid_search_where(&self, query: &str, limit: usize, keep: crate::Keep<'_>) -> Vec<HybridHit> {
         let q = Query::parse(query);
         if q.is_empty() {
@@ -74,7 +61,6 @@ impl IndexService {
                 },
             );
         }
-        // Phrases are an explicit request for exact wording; skip meaning.
         if q.phrases.is_empty()
             && let Some(sem) = self.semantic()
         {
@@ -86,18 +72,16 @@ impl IndexService {
                 if !q.tags.iter().all(|t| rec.has_tag(t)) {
                     continue;
                 }
-                // The index may be a moment ahead of the rows: a passage no longer in its note is skipped.
                 let Some(text) = sem.passage_text(ci, &ix) else { continue };
                 let folded = crate::tokenize::fold_str(&text);
                 if q.exclude.iter().any(|x| folded.contains(x.as_str())) {
                     continue;
                 }
                 if seen.contains_key(&c.path) {
-                    continue; // best passage per note only
+                    continue;
                 }
                 let rank = seen.len();
                 seen.insert(c.path.clone(), rank);
-                // Weak semantic matches shouldn't outrank solid keyword hits.
                 let score = sim.clamp(0.0, 1.0) / (RRF_K + rank as f32 + 1.0);
                 match fused.get_mut(&c.path) {
                     Some(hit) => {

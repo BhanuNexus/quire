@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.13: edges derived from Breadcrumbs' tag, folder, list and Dendron
-//! notes, on a vault written the way Breadcrumbs users write theirs
-//! (`tests/fixtures/breadcrumbs/`).
 
 #![allow(
     clippy::unwrap_used,
@@ -57,7 +54,6 @@ fn tag_notes() {
     assert_eq!(edges(&ix, "Recipes.md", "down"), set(&["Soup.md", "Cake.md"]), "a nested tag counts");
     assert_eq!(edges(&ix, "Exact Recipes.md", "sibling"), set(&["Soup.md"]), "exact skips #recipe/dessert; the field can be a sibling");
     assert!(ix.relations().of(&p("Recipes.md")).iter().all(|e| e.derived));
-    // Implied reverse edges as for written links.
     assert_eq!(ix.relations().parents(&p("Soup.md")), [&p("Recipes.md")]);
     assert_eq!(ix.relations().of(&p("Other.md")), []);
 }
@@ -96,7 +92,6 @@ fn derived_edges_are_stable_and_never_double_a_written_link() {
     let b = vault(LinkConfig::default());
     let list = |ix: &Index| ix.relations().derived().map(|(f, k, t, o)| format!("{f} {k} {t} by {o}")).collect::<Vec<_>>();
     assert_eq!(list(&a), list(&b), "the order doesn't depend on how the index was filled");
-    // A note that also writes the link by hand has one edge, and it is the written one.
     let mut ix = vault(LinkConfig::default());
     let src = "---\nBC-tag-note-tag: recipe\nBC-tag-note-field: down\n---\ndown:: [[Soup]]\n".to_string();
     ix.insert_record(NoteRecord::from_source(p("Recipes.md"), &src), src);
@@ -110,18 +105,15 @@ fn derived_edges_are_stable_and_never_double_a_written_link() {
 fn derived_edges_and_their_reverses_name_the_note_that_made_them() {
     let ix = vault(LinkConfig::default());
     let rel = ix.relations();
-    // Book One next Book Two comes from the list note, and so does the implied Book Two prev Book One.
     let next = rel.of(&p("Book One.md")).iter().find(|e| e.field == "next" && e.to == p("Book Two.md")).unwrap();
     assert_eq!(next.origin, Some(p("Reading List.md")));
     let prev = rel.of(&p("Book Two.md")).iter().find(|e| e.hier == Some(Hier::Prev) && e.to == p("Book One.md")).unwrap();
     assert!(prev.implied && prev.origin == Some(p("Reading List.md")));
     assert!(rel.incoming(&p("Book Two.md")).iter().any(|e| e.origin == Some(p("Reading List.md"))));
-    // Hide the list note: the neighbour edges, the implied ones and the trails through them go with it.
     let keep = |q: &NotePath| q.as_str() != "Reading List.md";
     assert!(!next.visible(&keep) && !prev.visible(&keep));
     assert_eq!(rel.related_where(&p("Book One.md"), Hier::Next, &keep), Vec::<&NotePath>::new());
     assert_eq!(rel.related_where(&p("Book Two.md"), Hier::Prev, &keep), Vec::<&NotePath>::new());
     assert_eq!(rel.related(&p("Book One.md"), Hier::Next), [&p("Book Two.md")]);
-    // A written link has no origin.
     assert!(rel.of(&p("Recipes.md")).iter().all(|e| e.origin == Some(p("Recipes.md"))));
 }

@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The bytes of a note's record in the startup cache
-//! (`docs/design/0.14-index-startup.md` §3.6; format: `docs/formats/index-cache.md`).
-//!
-//! Hand-written, chosen by measurement (`docs/design/0.14-index-startup.md` §3.6,
-//! its table: it decodes 4.5 times faster than `serde_json`). Every
-//! encoder destructures its type without `..`, so a new field in
-//! `quire_markdown::{Link, Task, Heading, Stats}` or [`NoteRecord`] does not
-//! compile until it is encoded here; the round-trip test and the golden
-//! `DERIVE_VERSION` test catch the rest.
-//!
-//! Integers are unsigned LEB128 varints unless said otherwise; a string is
-//! its byte length and its UTF-8 bytes; an option is a byte 0 or 1, then the
-//! value; an `f32` is its 4 bytes of bits, little-endian. The same `Writer` and
-//! `Reader` frame `records.idx` and segments. Decoding never panics: any
-//! doubt is `None`, and the caller treats the whole file as "no cache".
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -24,7 +9,6 @@ use quire_vault::NotePath;
 
 use crate::record::NoteRecord;
 
-/// Bytes being written.
 #[derive(Debug, Default)]
 pub(crate) struct Writer {
     pub(crate) buf: Vec<u8>,
@@ -48,7 +32,6 @@ impl Writer {
     }
 
     pub(crate) fn i64(&mut self, v: i64) {
-        // Zigzag, so small negative numbers stay short.
         self.u64(((v << 1) ^ (v >> 63)) as u64);
     }
 
@@ -89,7 +72,6 @@ impl Writer {
     }
 }
 
-/// Bytes being read; every read is `None` past the end or on bad data.
 #[derive(Debug)]
 pub(crate) struct Reader<'a> {
     buf: &'a [u8],
@@ -125,8 +107,6 @@ impl<'a> Reader<'a> {
         usize::try_from(self.u64()?).ok()
     }
 
-    /// A count of items each at least one byte long: never more than the
-    /// bytes left, so a damaged count can't ask for a huge allocation.
     pub(crate) fn count(&mut self) -> Option<usize> {
         self.usize().filter(|n| *n <= self.buf.len())
     }
@@ -187,13 +167,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// One note's record as the cache holds it: terms are ids into the
-/// segment's own sorted term table.
 #[derive(Debug, Clone)]
 pub(crate) struct Stored {
-    /// The record; its `terms` are segment-local ids (`TermId(local)`).
     pub(crate) rec: NoteRecord,
-    /// BM25 terms (segment-local id, weight) and the document length.
     pub(crate) bm25: Vec<(u32, f32)>,
     pub(crate) len: f32,
 }
@@ -335,8 +311,6 @@ fn encode_value(w: &mut Writer, v: &Value) {
     }
 }
 
-/// Front matter nests at most 64 levels (`frontmatter::load_yaml`); a deeper
-/// value here is damage.
 fn decode_value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
     if depth > 64 {
         return None;
@@ -357,9 +331,7 @@ fn decode_value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
     })
 }
 
-/// Write a record. `content` and `bm25` are segment-local term ids.
 pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u32)], bm25: &[(u32, f32)], len: f32) {
-    // No `..`: a new field must be encoded (or said to be derived) here.
     let NoteRecord {
         path,
         name,
@@ -372,9 +344,9 @@ pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u
         stats,
         properties,
         plain,
-        terms: _,        // `content`: the ids of the segment
-        content: _,      // the same terms as text, only before an insert
-        search_terms: _, // `bm25` and `len`: what the keyword index holds
+        terms: _,
+        content: _,
+        search_terms: _,
     } = rec;
     w.str(path.as_str());
     w.str(name);
@@ -416,7 +388,6 @@ pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u
     w.f32(len);
 }
 
-/// Read a record written by [`encode_record`]; term ids must be below `terms`.
 pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> {
     let path = NotePath::new(r.str()?);
     let name = r.string()?;
@@ -460,7 +431,6 @@ pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> 
 mod tests {
     use super::*;
 
-    /// Notes that use every field of a record, edge cases included.
     pub(crate) const CORPUS: &[&str] = &[
         "",
         "# Title\nplain words [[Link#Head|shown]] ![[pic.png]] [x](Other.md) [web](https://example.com)\n",
@@ -506,7 +476,6 @@ mod tests {
         let back: Vec<(String, f32)> = got.bm25.iter().map(|(t, f)| (table[*t as usize].to_string(), *f)).collect();
         assert_eq!(back, rec.search_terms.0);
         assert_eq!(got.len.to_bits(), rec.search_terms.1.to_bits());
-        // Any cut is "no record", never a panic.
         for cut in 0..w.buf.len() {
             let mut r = Reader::new(&w.buf[..cut]);
             assert!(decode_record(&mut r, table.len()).is_none(), "cut at {cut}");
@@ -518,7 +487,6 @@ mod tests {
         for src in CORPUS {
             round_trip(src);
         }
-        // Generated notes: every corpus line in random orders and numbers.
         let mut seed = 0x0bad_5eed_u64;
         for _ in 0..200 {
             let mut s = String::new();
@@ -549,10 +517,8 @@ mod tests {
             assert_eq!(r.i64(), Some(v));
         }
         assert!(r.is_empty());
-        // Eleven continuation bytes, or a tenth byte above 1: not a u64.
         assert_eq!(Reader::new(&[0xff; 11]).u64(), None);
         assert_eq!(Reader::new(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]).u64(), None);
-        // A count larger than what is left.
         assert_eq!(Reader::new(&[5, 1]).count(), None);
     }
 }

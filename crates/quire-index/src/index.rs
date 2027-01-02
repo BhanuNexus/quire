@@ -13,34 +13,21 @@ use crate::graph::{Backlink, LinkGraph};
 use crate::record::NoteRecord;
 use crate::terms::TermId;
 
-/// The whole derived model of a vault. Synchronous and self-contained.
 #[derive(Debug, Default)]
 pub struct Index {
     records: HashMap<NotePath, NoteRecord>,
-    /// Each note's text. A note installed from the startup cache before its
-    /// text was decoded has an empty cell until then; [`Index::source`]
-    /// fills it on demand through `pending` (`docs/design/0.14-index-startup.md` §3.6).
     sources: HashMap<NotePath, OnceLock<String>>,
-    /// Gives the text of a note whose cell is still empty, while the
-    /// startup cache's texts are being decoded.
     pending: Option<SourceLoader>,
     pub(crate) fulltext: FullText,
     graph: LinkGraph,
-    /// Byte offset of each line's start, per note (line numbers for hits);
-    /// missing for a note whose text isn't decoded yet (computed on demand).
     line_starts: HashMap<NotePath, Vec<u32>>,
-    /// Last change, Unix ms: the file's time at load, the time of an update after.
     modified: HashMap<NotePath, i64>,
-    /// Text of PDFs and images, by path.
     attachments: HashMap<NotePath, AttachmentText>,
-    /// Keyword index of attachment pages (`path#page=N`).
     pub(crate) attachment_text: FullText,
-    /// 0.12: which typed links are hierarchy edges (vault.toml `[links]`).
     link_config: crate::relations::LinkConfig,
     build: Build,
 }
 
-/// The number of an index build, unique in this process.
 #[derive(Debug)]
 struct Build(u64);
 
@@ -51,13 +38,9 @@ impl Default for Build {
     }
 }
 
-/// The text of a note installed before its text was decoded: the same
-/// text the record was made from, decoded on demand (`None` if it can't
-/// be: the caller then sees a note without text).
 #[derive(Clone)]
 pub(crate) struct SourceLoader(pub(crate) Arc<LoadText>);
 
-/// Decodes one note's text.
 pub(crate) type LoadText = dyn Fn(&NotePath) -> Option<String> + Send + Sync;
 
 impl std::fmt::Debug for SourceLoader {
@@ -66,23 +49,19 @@ impl std::fmt::Debug for SourceLoader {
     }
 }
 
-/// A note's text from its cell, decoded on demand if the cell is empty.
 fn source_in<'a>(sources: &'a HashMap<NotePath, OnceLock<String>>, pending: Option<&SourceLoader>, p: &NotePath) -> Option<&'a str> {
     let cell = sources.get(p)?;
     if let Some(s) = cell.get() {
         return Some(s);
     }
     let text = (pending?.0)(p)?;
-    // Another caller (or the fill) may have set it meanwhile: the same text.
     Some(cell.get_or_init(|| text))
 }
 
-/// Byte offsets where each line starts.
 pub(crate) fn line_starts(src: &str) -> Vec<u32> {
     std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| u32::try_from(i + 1).unwrap_or(u32::MAX))).collect()
 }
 
-/// The key of an attachment page in the keyword index.
 pub(crate) fn page_key(path: &NotePath, page: usize) -> NotePath {
     NotePath::new(format!("{path}#page={}", page + 1))
 }
@@ -92,17 +71,10 @@ impl Index {
         Self::default()
     }
 
-    /// Which build of the index this is: a new number for every
-    /// [`Index::new`], so every load (`IndexMsg::Load`, `IndexMsg::LoadCached`)
-    /// gives a new one, and never an update. Every [`DocId`] and
-    /// [`TermId`] belongs to one build: a holder of ids (an agent view) that
-    /// sees another build drops them and starts again.
     pub fn build(&self) -> u64 {
         self.build.0
     }
 
-    /// Insert or replace a note and update the link graph (in place when
-    /// [`Self::graph_patchable`], else rebuilt).
     pub fn upsert(&mut self, path: NotePath, src: &str) {
         let rec = NoteRecord::from_source(path, src);
         let patch = self.graph_patchable(&rec);
@@ -115,12 +87,6 @@ impl Index {
         }
     }
 
-    /// Whether storing `rec` keeps every link of the vault resolving as it
-    /// does now, so [`Index::patch_graph`] can update the graph in place
-    /// instead of rebuilding it. Call it before storing `rec`. Either the
-    /// note is indexed and keeps its aliases (its path, and so its name, is
-    /// the same by construction), or it is new and none of its keys is
-    /// another note's or an unresolved link's (`docs/design/0.14-index-startup.md` §3.4).
     pub fn graph_patchable(&self, rec: &NoteRecord) -> bool {
         match self.records.get(&rec.path) {
             Some(old) => old.name == rec.name && old.aliases == rec.aliases,
@@ -128,37 +94,23 @@ impl Index {
         }
     }
 
-    /// Whether removing the note at `path` keeps every other link resolving
-    /// as it does now: nothing links to it, and it shares no path key or
-    /// alias (`docs/design/0.14-index-startup.md` §3.4). Call it before removing.
     pub fn graph_removable(&self, path: &NotePath) -> bool {
         self.records.get(path).is_some_and(|r| self.graph.can_remove(r))
     }
 
-    /// Update the link graph for the notes stored since it was built, each
-    /// [`Index::graph_patchable`] when stored, and the notes `removed` since
-    /// (their records from before), each [`Index::graph_removable`] when
-    /// removed. Costs those notes' links and one pass for derived edges, not
-    /// a rebuild.
     pub fn patch_graph(&mut self, changed: &[NotePath], removed: &[NoteRecord]) {
         let (sources, pending) = (&self.sources, self.pending.as_ref());
         let recs: Vec<&NoteRecord> = changed.iter().filter_map(|p| self.records.get(p)).collect();
         self.graph.patch(&recs, removed, self.records.values(), &|p| source_in(sources, pending, p), &self.link_config);
     }
 
-    /// Whether a note is indexed.
     pub fn contains(&self, p: &NotePath) -> bool {
         self.records.contains_key(p)
     }
 
-    /// Insert a pre-built record without refreshing the graph (bulk loads).
     pub fn insert_record(&mut self, mut rec: NoteRecord, src: String) {
         self.fulltext.upsert(&rec);
-        // 0.13.1: the search terms live in the keyword index now; the record's
-        // copy was a second set of every note's words, kept for nothing.
         rec.search_terms = (Vec::new(), 0.0);
-        // Content terms as ids of the same interner (they are among the
-        // note's search terms, so this adds no term).
         let content = std::mem::take(&mut rec.content);
         rec.terms = content.into_iter().map(|(t, n)| (self.fulltext.intern(&t), n)).collect();
         rec.terms.sort_unstable();
@@ -167,10 +119,6 @@ impl Index {
         self.records.insert(rec.path.clone(), rec);
     }
 
-    /// Insert a record from the startup cache: `map` turns the segment's
-    /// term ids into this index's ([`Self::intern_all`]). No graph refresh.
-    /// `src` `None`: its text comes later ([`Self::fill_sources`]), or on
-    /// demand through the loader ([`Self::set_source_loader`]).
     pub(crate) fn insert_stored(&mut self, stored: crate::codec::Stored, map: &[TermId], src: Option<String>) {
         let crate::codec::Stored { mut rec, bm25, len } = stored;
         let tf: Vec<(TermId, f32)> = bm25.into_iter().map(|(t, f)| (map[t as usize], f)).collect();
@@ -189,18 +137,14 @@ impl Index {
         self.records.insert(rec.path.clone(), rec);
     }
 
-    /// While the cache's texts are decoded: how to get one on demand.
     pub(crate) fn set_source_loader(&mut self, loader: Option<SourceLoader>) {
         self.pending = loader;
     }
 
-    /// The decoded texts (with their line starts) of notes inserted
-    /// without one. A note removed or replaced meanwhile is left alone.
     pub(crate) fn fill_sources(&mut self, texts: Vec<(NotePath, String, Vec<u32>)>) {
         for (p, text, starts) in texts {
             let Some(cell) = self.sources.get(&p) else { continue };
             if cell.get().is_none() {
-                // Set unless a caller decoded it first: the same text.
                 drop(cell.set(text));
             }
             if cell.get().is_some() && !self.line_starts.contains_key(&p) {
@@ -209,7 +153,6 @@ impl Index {
         }
     }
 
-    /// Intern a segment's term table at once; the result maps its ids.
     pub(crate) fn intern_all(&mut self, table: &[&str]) -> Vec<TermId> {
         table.iter().map(|t| self.fulltext.intern(t)).collect()
     }
@@ -224,47 +167,32 @@ impl Index {
         self.end_batch();
     }
 
-    /// A batch of updates is applied: ids of notes it removed may be given
-    /// again (`docs/design/0.14-index-startup.md` §3.2, §3.8).
-    ///
-    /// The worker calls it at the end of each batch, under the same write
-    /// lock that applied the batch. Anything keyed by [`DocId`] (an agent
-    /// view's member set) must be patched for the batch within that lock,
-    /// before this call: after it, a removed note's id may name another note.
     pub fn end_batch(&mut self) {
         self.fulltext.end_batch();
         self.attachment_text.end_batch();
     }
 
-    /// After a bulk load: the keyword statistics summed again exactly.
     pub(crate) fn recount(&mut self) {
         self.fulltext.recount_len();
         self.attachment_text.recount_len();
     }
 
-    /// The keyword index of the notes: stable document ids, interned terms,
-    /// each document's terms and length (for per-view statistics).
     pub const fn fulltext(&self) -> &FullText {
         &self.fulltext
     }
 
-    /// The keyword index of attachment pages (`path#page=N`).
     pub const fn attachment_fulltext(&self) -> &FullText {
         &self.attachment_text
     }
 
-    /// The text of a term id of the notes' keyword index (a record's
-    /// [`NoteRecord::terms`]).
     pub fn term(&self, id: TermId) -> &str {
         self.fulltext.term(id)
     }
 
-    /// The id of a (folded, stemmed) term in the notes' keyword index.
     pub fn term_id(&self, term: &str) -> Option<TermId> {
         self.fulltext.term_id(term)
     }
 
-    /// The document id of a note.
     pub fn doc_id(&self, path: &NotePath) -> Option<DocId> {
         self.fulltext.doc_id(path)
     }
@@ -277,7 +205,6 @@ impl Index {
         self.fulltext.remove(path);
     }
 
-    /// When a note last changed (Unix ms), as far as the index knows.
     pub fn modified(&self, p: &NotePath) -> Option<i64> {
         self.modified.get(p).copied()
     }
@@ -286,13 +213,11 @@ impl Index {
         self.modified.insert(p.clone(), ms);
     }
 
-    /// The 1-based line holding byte `byte` of a note.
     pub fn line_of(&self, p: &NotePath, byte: usize) -> u32 {
         let owned;
         let starts = if let Some(s) = self.line_starts.get(p) {
             s
         } else {
-            // Text not decoded yet: from the text, decoded on demand.
             let Some(src) = self.source(p) else { return 1 };
             owned = line_starts(src);
             &owned
@@ -301,8 +226,6 @@ impl Index {
         u32::try_from(starts.partition_point(|s| *s <= b)).unwrap_or(u32::MAX).max(1)
     }
 
-    /// The 1-based inclusive lines a byte range of a note covers (a range
-    /// ending with its line's newline doesn't count the next line).
     pub fn lines_of(&self, p: &NotePath, range: &std::ops::Range<usize>) -> (u32, u32) {
         let first = self.line_of(p, range.start);
         let last_byte = if range.end > range.start { range.end - 1 } else { range.start };
@@ -311,29 +234,23 @@ impl Index {
         (first, if ends_on_newline && last > first { last - 1 } else { last }.max(first))
     }
 
-    /// Rebuild the link graph (linear in the number of links).
     pub fn refresh(&mut self) {
         self.graph = self.build_graph();
     }
 
-    /// Build the link graph for the current records without touching the index, so a
-    /// caller can do it under a read lock and `install_graph` it under a brief write.
     pub fn build_graph(&self) -> LinkGraph {
         let (sources, pending) = (&self.sources, self.pending.as_ref());
         LinkGraph::build(self.records.values(), &|p| source_in(sources, pending, p), &self.link_config)
     }
 
-    /// Replace the link graph with one from `build_graph` on the same records.
     pub fn install_graph(&mut self, graph: LinkGraph) {
         self.graph = graph;
     }
 
-    /// The vault's typed-link settings in use.
     pub const fn link_config(&self) -> &crate::relations::LinkConfig {
         &self.link_config
     }
 
-    /// Use other typed-link settings (rebuilds the link graph when they differ).
     pub fn set_link_config(&mut self, cfg: crate::relations::LinkConfig) {
         if cfg != self.link_config {
             self.link_config = cfg;
@@ -341,12 +258,10 @@ impl Index {
         }
     }
 
-    /// Set the settings without rebuilding the graph (the caller refreshes).
     pub(crate) fn set_link_config_quiet(&mut self, cfg: crate::relations::LinkConfig) {
         self.link_config = cfg;
     }
 
-    /// Typed links and the hierarchy.
     pub fn relations(&self) -> &crate::relations::Relations {
         self.graph.relations()
     }
@@ -363,20 +278,14 @@ impl Index {
         self.records.get(p)
     }
 
-    /// A note's text. Right after a start from the cache, before its text
-    /// is decoded in the background, the text is decoded here on demand
-    /// from the cache: always the text the note's record was made from.
     pub fn source(&self, p: &NotePath) -> Option<&str> {
         source_in(&self.sources, self.pending.as_ref(), p)
     }
 
-    /// Store the text of an attachment (replaces older text for that path)
-    /// and index its pages for search.
     pub fn upsert_attachment(&mut self, text: AttachmentText) {
         self.remove_attachment(&text.path);
         let name = text.path.stem().to_string();
         for (i, page) in text.pages.iter().enumerate() {
-            // The file's name counts for its first page only, not every page.
             let title = if i == 0 { name.as_str() } else { "" };
             let (terms, len) = crate::fulltext::search_terms(page, title, title, &[], &[]);
             self.attachment_text.upsert_terms(&page_key(&text.path, i), &terms, len);
@@ -384,7 +293,6 @@ impl Index {
         self.attachments.insert(text.path.clone(), text);
     }
 
-    /// Whether any attachment text (PDF or OCR pages) is indexed.
     pub fn has_attachments(&self) -> bool {
         !self.attachments.is_empty()
     }
@@ -409,7 +317,6 @@ impl Index {
         self.records.values()
     }
 
-    /// Paths sorted for stable display.
     pub fn paths(&self) -> Vec<NotePath> {
         let mut v: Vec<_> = self.records.keys().cloned().collect();
         v.sort();
@@ -428,16 +335,10 @@ impl Index {
         self.search_where(query, limit, &|_| true)
     }
 
-    /// [`Self::search`] over the notes `keep` accepts: the `limit` best of
-    /// those, so other notes take no places.
-    ///
-    /// Not for agents: the ranking's statistics count every note. An agent
-    /// searches through its view ([`Self::search_in`]).
     pub fn search_where(&self, query: &str, limit: usize, keep: crate::Keep<'_>) -> Vec<SearchHit> {
         self.search_ranked(query, limit, None, keep)
     }
 
-    /// Search ranked with `stats` (the index's own without), over the notes `keep` accepts.
     pub(crate) fn search_ranked(
         &self,
         query: &str,
@@ -451,8 +352,6 @@ impl Index {
         }
         let terms = q.highlight_terms();
         let ft = &self.fulltext;
-        // The best `limit` in rank order; the filters, `keep` last (it can be costly: an agent's
-        // policy), run on the best hits only, not on every match. Snippets only for what is shown.
         let shown = crate::fulltext::best(
             ft.rank_in(&q, stats),
             limit,
@@ -479,8 +378,6 @@ impl Index {
             .collect()
     }
 
-    /// How rare a (folded, stemmed) word is in the vault's notes; `None`
-    /// when no note uses it.
     pub fn idf(&self, term: &str) -> Option<f32> {
         let idf = self.fulltext.term_idf(term);
         self.fulltext.has_term(term).then_some(idf)
@@ -494,8 +391,6 @@ impl Index {
         self.graph.backlinks(p)
     }
 
-    /// Every tag with its note count. Parents of nested tags (`a` for `a/b`)
-    /// are included with the union count.
     pub fn tags(&self) -> Vec<(String, usize)> {
         let mut counts: BTreeMap<String, std::collections::HashSet<&NotePath>> = BTreeMap::new();
         #[expect(clippy::iter_over_hash_type, reason = "counts into a BTreeMap")]
@@ -513,7 +408,6 @@ impl Index {
             }
         }
         let mut out: Vec<(String, usize)> = counts.into_iter().map(|(k, v)| (k, v.len())).collect();
-        // Tree order: `a`, `a/b`, `a/b/c`, then `a-b` (plain string order would put `a-b` before `a/b`).
         out.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
         out
     }
@@ -524,7 +418,6 @@ impl Index {
         v
     }
 
-    /// Tasks across the vault, open ones first.
     pub fn tasks(&self, include_done: bool) -> Vec<(NotePath, Task)> {
         let mut v: Vec<_> = self
             .records
@@ -564,8 +457,6 @@ mod tests {
         ix
     }
 
-    /// The graph as sorted text: what `LinkGraph::build` and `patch` must agree on
-    /// (the order of lists that come from map iteration isn't part of it).
     fn graph_text(ix: &Index) -> String {
         let mut out = Vec::new();
         let mut paths = ix.paths();
@@ -573,7 +464,6 @@ mod tests {
         for p in &paths {
             let mut o: Vec<String> = ix.graph().outgoing(p).iter().map(ToString::to_string).collect();
             o.sort();
-            // Not sorted: a patch must keep the lists in the order a rebuild gives.
             let b: Vec<String> =
                 ix.backlinks(p).iter().map(|b| format!("{} {:?} {:?} {}", b.from, b.link.range, b.link.field, b.context)).collect();
             let r: Vec<String> = ix.relations().of(p).iter().map(|e| format!("{e:?}")).collect();
@@ -596,11 +486,6 @@ mod tests {
         out.join("\n")
     }
 
-    /// 0.13.1: editing notes patches the graph in place; the result is what a
-    /// (Names differ by more than case: which of `A.md` and `a.md` `[[a]]` means
-    /// depends on map order, in a rebuild too.)
-    /// rebuild from the same notes makes, through link and typed-link edits,
-    /// tags of tag notes, list notes, Dendron names and lines that move.
     #[test]
     fn patched_graph_equals_a_rebuild() {
         use std::fmt::Write as _;
@@ -662,7 +547,6 @@ mod tests {
         for round in 0..400 {
             let i = next(names.len());
             let path = NotePath::new(format!("{}.md", names[i]));
-            // Mostly the note's own lines moved around, sometimes a new text.
             let t = if next(2) == 0 { format!("{}\n{}", "x".repeat(next(5)), texts[i]) } else { note(&mut next, i) };
             if ix.graph_patchable(&NoteRecord::from_source(path.clone(), &t)) {
                 patched += 1;
@@ -681,11 +565,6 @@ mod tests {
         assert!(patched > 200, "most edits patch the graph ({patched})");
     }
 
-    /// `docs/design/0.14-index-startup.md` §3.4: notes added and removed in
-    /// place give the graph a rebuild gives, through name and alias clashes
-    /// (folded and by case), links that come to resolve, notes with
-    /// backlinks and shared aliases (those rebuild); and most adds and
-    /// removes of notes nothing links to patch.
     #[test]
     fn added_and_removed_notes_patch_the_graph_as_a_rebuild() {
         for seed in [0x2545_f491_4f6c_dd1d_u64, 0x9e37_79b9_7f4a_7c15, 0xdead_beef_cafe_f00d] {
@@ -693,9 +572,6 @@ mod tests {
         }
     }
 
-    /// The same through the index worker, several changes to a batch: two
-    /// new notes of one batch that share a key, or a note added and removed
-    /// in one batch, rebuild; the rest patches; the graph is a rebuild's.
     #[test]
     fn batched_adds_and_removes_through_the_worker_equal_a_rebuild() {
         let mut seed = 0x0123_4567_89ab_cdef_u64;
@@ -721,7 +597,6 @@ mod tests {
             fresh.refresh();
             assert_eq!(graph_text(&ix), graph_text(&fresh), "{round}");
         };
-        // Two new notes of one batch with one name (and by accents), linked to from both.
         svc.upsert(NotePath::new("X2/Same.md"), "see [[Same]]".into());
         svc.upsert(NotePath::new("X1/Same.md"), "see [[Same]] and [[Uni]]".into());
         svc.upsert(NotePath::new("Uni.md"), "[[Ünï]]".into());
@@ -751,7 +626,6 @@ mod tests {
             seed ^= seed << 17;
             usize::try_from(seed % n as u64).expect("small")
         };
-        // Paths a note may have: clashes by name, by case, by accents, by folder.
         let paths = [
             "A",
             "B",
@@ -832,9 +706,6 @@ mod tests {
         assert!(added > 30 && removed > 30, "adds and removes patch ({added} added, {removed} removed)");
     }
 
-    /// Lists an agent tool cuts at a limit come out in the same order on
-    /// every run: backlinks, typed links (both ways) and unresolved links do
-    /// not follow hash order.
     #[test]
     fn link_lists_do_not_follow_hash_order() {
         let notes: Vec<(String, String)> = (0..40)
@@ -860,9 +731,6 @@ mod tests {
         }
     }
 
-    /// A note keeps its document id across edits; a removed note's id is
-    /// given again only after the batch that removed it
-    /// (`docs/design/0.14-index-startup.md` §3.2).
     #[test]
     fn document_ids_are_stable_and_reused_only_after_the_batch() {
         let mut ix = Index::new();
@@ -880,7 +748,6 @@ mod tests {
         ix.upsert(a.clone(), "rope cable");
         assert_eq!(ix.doc_id(&a), Some(id_a), "an edit keeps the id");
         assert_eq!(names(&ix, id_a), ["alpha", "cable", "rope"]);
-        // The record's content terms are ids of the same interner.
         let rec = ix.get(&a).expect("indexed");
         let content: Vec<&str> = rec.terms.iter().map(|(t, _)| ix.term(*t)).collect();
         assert!(content.contains(&"cable") && content.contains(&"rope"), "{content:?}");
@@ -893,14 +760,10 @@ mod tests {
         ix.upsert(d.clone(), "rope");
         assert_eq!(ix.doc_id(&d), Some(id_a), "reused after it");
         assert_eq!(ix.fulltext().doc_count(), 3);
-        // A term no note uses any more is gone from search but keeps its id.
         assert!(ix.idf("tree").is_none() && ix.term_id("tree").is_some());
         assert_eq!(ix.search("tree", 5), []);
     }
 
-    /// Frame rule 4 (`docs/design/0.14-architecture.md` §7): the keyword index
-    /// after random edits and removals answers exactly as one built from the
-    /// same notes.
     #[test]
     fn keyword_index_after_edits_equals_a_rebuild() {
         let mut seed = 0x2545_f491_4f6c_dd1d_u64;
@@ -962,13 +825,11 @@ mod tests {
         assert_eq!(ix.search("rope #food", 10).len(), 1);
         assert_eq!(ix.search("rope -bread", 10).len(), 2);
         assert_eq!(ix.search("\"balanced tree\"", 10).len(), 1);
-        assert_eq!(ix.search("edit", 10)[0].path.as_str(), "Editors.md"); // prefix
+        assert_eq!(ix.search("edit", 10)[0].path.as_str(), "Editors.md");
         assert_eq!(ix.search("rope zebra", 10), []);
         assert!(ix.search("#cs", 10).iter().any(|h| h.path.as_str() == "Rope Notes.md"));
     }
 
-    /// 0.12 verify: `#a/b/c` is a tree. A parent tag counts and finds its children, in the
-    /// tag list, in search and in `notes_with_tag`; the list is in tree order.
     #[test]
     fn nested_tags_form_a_tree() {
         let mut ix = Index::new();
@@ -986,7 +847,6 @@ mod tests {
         assert_eq!(names, ["proj", "proj/ios", "proj/web", "proj/web/api", "proj/web/ui", "proj-old", "project"]);
         let count = |t: &str| tags.iter().find(|(n, _)| n == t).map(|(_, c)| *c);
         assert_eq!((count("proj"), count("proj/web"), count("proj/web/ui"), count("proj/ios")), (Some(2), Some(2), Some(1), Some(1)));
-        // A parent finds the notes of every descendant, and never a lookalike.
         let paths = |v: Vec<NotePath>| v.iter().map(|p| p.as_str().to_string()).collect::<Vec<_>>();
         assert_eq!(paths(ix.notes_with_tag("proj")), ["A.md", "B.md"]);
         assert_eq!(paths(ix.notes_with_tag("#proj/web")), ["A.md", "B.md"]);

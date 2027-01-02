@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `docs/design/0.14-index-startup.md` §2: a save's semantic update after the
-//! debounce, and the index's peak memory with the LSA (a refit included), at
-//! 10,000 and 50,000 notes. Run by hand, one test per process (the peak is
-//! the process's):
-//! `cargo test --release -p quire-index --test semantic_timing -- --ignored --nocapture --test-threads 1 ten_thousand`
-//! (and `fifty_thousand`).
 
 #![allow(
     clippy::unwrap_used,
@@ -22,8 +16,6 @@ use std::time::Instant;
 use quire_index::IndexService;
 use quire_vault::{NotePath, Vault};
 
-/// A note of a few sections of words from a 3,000-word vocabulary, with
-/// topics, so the LSA has structure to find.
 fn note(i: usize, variant: usize) -> String {
     let mut x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ variant as u64;
     let mut next = |n: u64| {
@@ -45,7 +37,6 @@ fn note(i: usize, variant: usize) -> String {
     s
 }
 
-/// A line of `/proc/self/status` in MB (`VmHWM`: the peak, `VmRSS`: now).
 fn status_mb(key: &str) -> f64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     status
@@ -72,7 +63,6 @@ fn run(n: usize) {
     svc.load(vault);
     svc.flush();
     let keyword = t.elapsed();
-    // The meaning model's fit waits out the debounce (700 ms): this is the keyword index alone.
     eprintln!("{n} notes: keyword index loaded, {:.0} MB now, peak {:.0} MB", status_mb("VmRSS:"), peak_mb());
     svc.flush_semantic();
     let fit = t.elapsed();
@@ -84,7 +74,6 @@ fn run(n: usize) {
     );
     drop(sem);
     eprintln!("{n} notes: after the fit {:.0} MB now, peak so far {:.0} MB", status_mb("VmRSS:"), peak_mb());
-    // Saves: one note's text changes; the index, then the meaning rows (no refit).
     let mut times = Vec::new();
     for k in 0..20 {
         let i = (k * 7_919) % n;

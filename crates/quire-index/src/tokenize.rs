@@ -1,33 +1,18 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Words for search, and diacritic folding (`docs/design/0.9.md` §C.2).
-//!
-//! [`fold`] makes text comparable regardless of accents and case: NFKD,
-//! then diacritical marks dropped, then lowercase, plus the letters that
-//! don't decompose (ß→ss, æ→ae, œ→oe, ø→o, ł→l, đ→d, ı→i). It returns a map
-//! back to the original, so snippets and highlights land on the exact text
-//! the person wrote. Only marks from the diacritical blocks are dropped:
-//! vowel signs of Indic scripts, Hebrew and Arabic points, kana voicing and
-//! Hangul are left as they are, so those words keep their meaning. CJK text
-//! is untouched.
 
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Combining marks that are accents on letters (dropped by folding).
 const fn is_diacritic(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
-/// Characters whose compatibility decomposition is worth taking: Latin,
-/// Greek, Cyrillic and other alphabets, ligatures and full-width forms. CJK,
-/// kana and Hangul syllables keep their form.
 const fn decomposes(c: char) -> bool {
     matches!(c as u32, 0x00A0..=0x2FFF | 0xFB00..=0xFB4F | 0xFF00..=0xFFEF)
 }
 
-/// Letters NFKD leaves alone, folded to their usual ASCII spelling.
 const fn special(c: char) -> Option<&'static str> {
     Some(match c {
         'ß' | 'ẞ' => "ss",
@@ -41,7 +26,6 @@ const fn special(c: char) -> Option<&'static str> {
     })
 }
 
-/// Fold one char, calling `emit` for each folded char.
 fn fold_char(c: char, emit: &mut impl FnMut(char)) {
     if c.is_ascii() {
         emit(c.to_ascii_lowercase());
@@ -70,8 +54,6 @@ fn fold_char(c: char, emit: &mut impl FnMut(char)) {
     }
 }
 
-/// `s` folded, with a map from each folded char's index to the index of
-/// the original char it came from.
 pub fn fold(s: &str) -> (String, Vec<u32>) {
     let mut out = String::with_capacity(s.len());
     let mut map = Vec::with_capacity(s.len());
@@ -85,7 +67,6 @@ pub fn fold(s: &str) -> (String, Vec<u32>) {
     (out, map)
 }
 
-/// `s` folded, without the map.
 pub fn fold_str(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
@@ -97,19 +78,15 @@ pub fn fold_str(s: &str) -> String {
     out
 }
 
-/// Folded text that remembers where each byte came from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Folded {
     pub text: String,
-    /// For each byte of `text`, the byte range of the original char it came
-    /// from (empty for ASCII text, which folds in place).
     origin: Vec<(u32, u32)>,
 }
 
 impl Folded {
     pub fn new(s: &str) -> Self {
         if s.is_ascii() {
-            // One byte each, in place: no map needed.
             return Self { text: s.to_ascii_lowercase(), origin: Vec::new() };
         }
         let mut text = String::with_capacity(s.len());
@@ -124,10 +101,6 @@ impl Folded {
         Self { text, origin }
     }
 
-    /// The original byte range a range of the folded text came from. Both
-    /// ends land on char boundaries of the original; a range that starts or
-    /// ends inside one folded-from char (the second `s` of "ß"→"ss") takes
-    /// the whole char.
     pub fn original(&self, r: Range<usize>) -> Range<usize> {
         if self.origin.is_empty() {
             let end = self.text.len();
@@ -141,7 +114,6 @@ impl Folded {
         start as usize..end as usize
     }
 
-    /// Byte ranges in the original of every match of `needle` (already folded).
     pub fn find_all(&self, needle: &str) -> Vec<Range<usize>> {
         if needle.is_empty() {
             return Vec::new();
@@ -157,25 +129,19 @@ impl Folded {
     }
 }
 
-/// Folded, lightly stemmed Unicode words. Works for Latin, Cyrillic,
-/// Devanagari, etc.; CJK text is split per ideograph by UAX #29.
 pub fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     text.unicode_words().map(|w| stem_owned(fold_str(w)))
 }
 
-/// Conservative English plural folding so "ropes" finds "rope" and
-/// "libraries" finds "library". Non-ASCII words are left untouched.
 pub fn stem(w: &str) -> String {
     stem_owned(w.to_string())
 }
 
-/// [`stem`], reusing the word's allocation (indexing stems every word).
 pub(crate) fn stem_owned(mut w: String) -> String {
     stem_in_place(&mut w);
     w
 }
 
-/// [`stem`] in place.
 pub(crate) fn stem_in_place(w: &mut String) {
     if !w.is_ascii() || w.len() <= 3 {
         return;
@@ -196,8 +162,6 @@ pub(crate) fn stem_in_place(w: &mut String) {
     }
 }
 
-/// [`fold_str`] into `out` (cleared first), so a loop over words can reuse
-/// one buffer.
 pub(crate) fn fold_into(s: &str, out: &mut String) {
     out.clear();
     if s.is_ascii() {
@@ -210,7 +174,6 @@ pub(crate) fn fold_into(s: &str, out: &mut String) {
     }
 }
 
-/// The stopwords, sorted; [`is_stopword`] matches exactly these.
 #[cfg(test)]
 const STOPWORDS: &[&str] = &[
     "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be", "because", "been", "but", "by", "can", "could",
@@ -222,10 +185,6 @@ const STOPWORDS: &[&str] = &[
 ];
 
 pub fn is_stopword(t: &str) -> bool {
-    // A `match` on the words (checked against STOPWORDS in a test): the
-    // compiler compares lengths first and short words as integers, where
-    // a binary search called memcmp seven times a word (a tenth of indexing
-    // time, 0.10 perf).
     matches!(
         t,
         "a" | "about"
@@ -323,24 +282,15 @@ pub fn is_stopword(t: &str) -> bool {
     )
 }
 
-/// Tokens worth using as content features (no stopwords, no 1-char Latin
-/// noise, no pure numbers), folded like [`tokens`].
 pub fn content_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     text.unicode_words().map(fold_str).filter_map(|t| is_content(&t).then(|| stem_owned(t)))
 }
 
-/// Whether a folded word is a content feature: not a stopword, not 1–2
-/// Latin letters, not a number.
 pub(crate) fn is_content(folded: &str) -> bool {
     let short_ascii = folded.len() < 3 && folded.is_ascii();
     !short_ascii && !is_stopword(folded) && !folded.chars().all(|c| c.is_ascii_digit())
 }
 
-/// A fast hasher for the term maps built while indexing (`FxHash`).
-///
-/// It is the hash rustc uses. The keys are the person's own words, so the
-/// denial-of-service protection of the default hasher buys nothing here,
-/// and `SipHash` was a tenth of indexing time (0.10 perf).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FastHash;
 
@@ -382,7 +332,6 @@ impl std::hash::Hasher for FxHasher {
     }
 
     fn finish(&self) -> u64 {
-        // Spread the high bits down: hashbrown takes buckets from the low bits.
         self.0.rotate_left(26)
     }
 }
@@ -448,10 +397,8 @@ mod tests {
             let r = folded.find_all(needle)[0].clone();
             assert_eq!(&src[r], want);
         }
-        // Half of "ß" takes the whole char.
         let r = folded.find_all("sse")[0].clone();
         assert_eq!(&src[r], "ße");
-        // Every range stays in bounds and on char boundaries.
         for a in 0..=folded.text.len() {
             for b in a..=folded.text.len() {
                 let r = folded.original(a..b);

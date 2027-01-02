@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The startup cache end to end (`docs/design/0.14-index-startup.md` §3.6 and §6):
-//! a warm load equals a cold one, every crash point and every damaged file
-//! ends in the same answers, no locked, deleted or moved-away text stays in
-//! a cache file, only the lock holder writes, and the index takes only what
-//! the manifest lists.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -16,15 +11,12 @@ use quire_vault::changes::Manifest;
 use super::*;
 use crate::store::{self as st, Store, WRITES_LEFT};
 
-/// A word only the notes that must not stay in the cache carry.
 const MARKER: &str = "zqxwvmarker";
 
 fn np(s: &str) -> NotePath {
     NotePath::new(s)
 }
 
-/// An hour ago: files older than the manifest's racy window, so a scan
-/// trusts their size and time.
 fn past() -> SystemTime {
     SystemTime::now() - Duration::from_hours(1)
 }
@@ -36,8 +28,6 @@ fn put(dir: &Path, p: &str, text: &str) {
     std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(past())).expect("time");
 }
 
-/// Notes that link to each other, with tags, tasks, aliases and properties.
-/// `variant` makes one version of note `i`'s text differ from another.
 fn note(i: usize, variant: usize) -> String {
     let mut s = String::new();
     if i.is_multiple_of(3) {
@@ -62,9 +52,6 @@ fn vault_of(dir: &Path, n: usize) -> Vault {
     Vault::open_local(dir).expect("vault")
 }
 
-/// Everything a person can see of an index, as text: search hits with
-/// exact scores and snippets, records (terms by text), sources, tasks,
-/// tags, backlinks, unresolved links and times.
 fn view(ix: &Index) -> String {
     let mut out = String::new();
     for q in ["rope", "ro", "word1", "editor task", "#topic", "#proj/1", "\"rope tree\"", "missing -draft", "alias"] {
@@ -106,7 +93,6 @@ fn view(ix: &Index) -> String {
     out
 }
 
-/// The index a cold load builds from the files, without any cache.
 fn cold(v: &Vault) -> String {
     let svc = IndexService::spawn();
     svc.load(v.clone());
@@ -125,7 +111,6 @@ fn cache_dir(v: &Vault) -> std::path::PathBuf {
     v.storage().absolute(&np(st::DIR)).expect("on disk")
 }
 
-/// Every byte under `.quire/cache/`, with each segment's sections inflated.
 fn cache_bytes(v: &Vault) -> Vec<u8> {
     let root = v.storage().absolute(&np(".quire/cache")).expect("on disk");
     let mut out = Vec::new();
@@ -156,7 +141,6 @@ fn holds(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-/// Segment files on disk, and those `records.idx` references.
 fn segments(v: &Vault) -> (Vec<u64>, Vec<u64>) {
     let dir = cache_dir(v);
     let mut on_disk: Vec<u64> = std::fs::read_dir(&dir)
@@ -185,7 +169,7 @@ fn a_warm_start_reads_no_note_and_answers_as_a_cold_one() {
         let svc = service(&v);
         assert_eq!(svc.notes_read(), 40, "a cold start reads every note");
         assert_eq!(view(&svc.read()), cold(&v));
-    } // a clean exit writes the cache
+    }
     let svc = service(&v);
     assert_eq!(svc.notes_read(), 0, "a warm start opens no note");
     assert_eq!(view(&svc.read()), cold(&v));
@@ -193,9 +177,6 @@ fn a_warm_start_reads_no_note_and_answers_as_a_cold_one() {
     assert_eq!(on_disk, used, "no segment left unreferenced");
 }
 
-/// Equivalence (`docs/design/0.14-index-startup.md` §6): random edits while
-/// closed, including ones that keep a file's size and time (found by the
-/// manifest's verify pass), then a warm load equals a cold one.
 #[test]
 fn a_warm_start_after_edits_while_closed_equals_a_cold_one() {
     let dir = tempfile::tempdir().expect("temp");
@@ -215,11 +196,9 @@ fn a_warm_start_after_edits_while_closed_equals_a_cold_one() {
             let p = format!("F{}/N{i}.md", i % 3);
             match next(4) {
                 0 => {
-                    // A note already gone is what was wanted.
                     let _ = std::fs::remove_file(dir.path().join(&p));
                 }
                 1 if dir.path().join(&p).exists() => {
-                    // Same size, same time, other bytes: only a verify pass sees it.
                     let f = dir.path().join(&p);
                     let old = std::fs::read_to_string(&f).expect("read");
                     let time = std::fs::metadata(&f).and_then(|m| m.modified()).expect("time");
@@ -243,10 +222,6 @@ fn a_warm_start_after_edits_while_closed_equals_a_cold_one() {
     }
 }
 
-/// Between keyword search being ready and the texts being decoded
-/// (`docs/design/0.14-index-startup.md` §3.6, phases 1 and 2): search hits are
-/// complete with their snippets, and every caller asking for a note's text
-/// gets exactly the text its record was made from, decoded on demand.
 #[test]
 fn between_the_phases_answers_are_complete_and_texts_come_on_demand() {
     let dir = tempfile::tempdir().expect("temp");
@@ -293,7 +268,6 @@ fn between_the_phases_answers_are_complete_and_texts_come_on_demand() {
             .collect();
         assert_eq!(hits, want.0, "keyword hits and snippets as a full build gives them");
         assert_eq!((ix.tasks(true), ix.tags()), (want.2.clone(), want.3.clone()));
-        // Texts and lines on demand, from both segments.
         for (p, text, line) in want.1.iter().rev() {
             assert_eq!(ix.source(p), Some(text.as_str()), "{p}");
             assert_eq!(ix.line_of(p, text.len() / 2), *line, "{p}");
@@ -307,7 +281,6 @@ fn between_the_phases_answers_are_complete_and_texts_come_on_demand() {
     }
 }
 
-/// Load the cache as a restarted process would, and finish like the worker.
 fn restart(v: &Vault) -> String {
     let svc = service(v);
     let got = view(&svc.read());
@@ -315,14 +288,10 @@ fn restart(v: &Vault) -> String {
     got
 }
 
-/// Fault injection at each row of the crash table: a flush stopped after N
-/// writes, then a restart, answers as a cold build; the next full flush
-/// leaves no unreferenced segment and no removed text.
 #[test]
 fn a_flush_stopped_anywhere_costs_parses_never_results() {
     for stop_after in 0..8 {
         let dir = tempfile::tempdir().expect("temp");
-        // More than a segment's worth, so a flush writes several files.
         let v = vault_of(dir.path(), st::SEGMENT_NOTES + 20);
         put(dir.path(), "Gone.md", &format!("# Gone\n{MARKER}\n"));
         let m = Manifest::open(&v);
@@ -344,7 +313,6 @@ fn a_flush_stopped_anywhere_costs_parses_never_results() {
         full(&mut c, &index);
         let store = c.store.as_mut().expect("on disk");
         assert!(store.flush(&index.read().expect("lock"), None).expect("flush"));
-        // Edit one note, remove one, add one; then flush, stopping after `stop_after` writes.
         put(dir.path(), "F0/N0.md", &note(0, 99));
         std::fs::remove_file(dir.path().join("Gone.md")).expect("remove");
         put(dir.path(), "New.md", "# New\nrope\n");
@@ -363,7 +331,6 @@ fn a_flush_stopped_anywhere_costs_parses_never_results() {
         WRITES_LEFT.set(None);
         drop(c);
         assert_eq!(restart(&v), cold(&v), "stopped after {stop_after} writes ({done:?})");
-        // The restarted writer's first flush cleans up.
         drop(service(&v));
         let (on_disk, used) = segments(&v);
         assert_eq!(on_disk, used, "stopped after {stop_after}: unreferenced segments deleted");
@@ -387,11 +354,8 @@ fn a_temporary_file_left_by_a_crash_is_swept() {
     assert!(!left.exists());
 }
 
-/// One way to damage the cache files.
 type Damage<'a> = Box<dyn Fn() + 'a>;
 
-/// Any doubt is "no cache": a flipped byte, a cut file, another vault's
-/// files or a newer format each give a cold build's answers.
 #[test]
 fn a_damaged_or_foreign_cache_equals_a_cold_build() {
     let other = tempfile::tempdir().expect("temp");
@@ -443,14 +407,12 @@ fn a_damaged_or_foreign_cache_equals_a_cold_build() {
         let svc = service(&v);
         assert_eq!(view(&svc.read()), want, "{what}");
         drop(svc);
-        // The cache written afterwards is good again.
         let svc = service(&v);
         assert_eq!(svc.notes_read(), 0, "{what}: rewritten");
         drop(svc);
         std::fs::write(&idx, &good_idx).expect("restore");
         std::fs::write(&seg_file, &good_seg).expect("restore");
     }
-    // A newer format is left alone (P3), and the index works without it.
     assert_eq!(
         cache::write(&idx, Kind::RECORDS_INDEX, st::FORMAT + 1, st::DERIVE_VERSION, b"from a newer Quire").expect("write"),
         cache::Written::Written
@@ -465,8 +427,6 @@ fn a_damaged_or_foreign_cache_equals_a_cold_build() {
     assert_eq!(std::fs::read(&idx).expect("read"), newer, "not overwritten");
 }
 
-/// A cache of an older `format` (records as JSON, before the hand codec)
-/// is ignored, the notes are parsed, and the cache is written again.
 #[test]
 fn a_cache_of_an_older_format_is_ignored_and_rebuilt() {
     let dir = tempfile::tempdir().expect("temp");
@@ -482,7 +442,6 @@ fn a_cache_of_an_older_format_is_ignored_and_rebuilt() {
             continue;
         };
         let body = cache::read(&e.path(), kind, st::FORMAT, st::DERIVE_VERSION).expect("current");
-        // An older build's file, as that build left it (a write here would keep the newer one).
         std::fs::remove_file(e.path()).expect("remove");
         assert_eq!(cache::write(&e.path(), kind, st::FORMAT - 1, st::DERIVE_VERSION, &body).expect("write"), cache::Written::Written);
     }
@@ -495,12 +454,6 @@ fn a_cache_of_an_older_format_is_ignored_and_rebuilt() {
     assert_eq!(view(&svc.read()), cold(&v));
 }
 
-/// The marker test (`docs/design/0.14-index-startup.md` §3.6): with a second
-/// service on the vault, (a) a folder locked here, (b) a note moved into a
-/// locked folder elsewhere (its plain file removed here, as sync does) and
-/// (c) a deleted note leave no byte of their text under `.quire/cache/`
-/// after the next flush; and a folder locked while Quire was closed is
-/// purged before any segment is read.
 #[test]
 fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     let dir = tempfile::tempdir().expect("temp");
@@ -515,10 +468,8 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     let b = service(&v);
     a.flush_cache();
     assert!(holds(&cache_bytes(&v), MARKER), "the test sees the text when it is there");
-    // (a) Locking: the app purges the cache and the scan removes the plain files.
     quire_vault::lock::lock_folder(&v, "Secret", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
     a.purge_cache();
-    // (b) and (c).
     std::fs::remove_file(dir.path().join("Moved/M.md")).expect("remove");
     std::fs::remove_file(dir.path().join("Gone/G.md")).expect("remove");
     m.scan().expect("scan");
@@ -528,8 +479,6 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     assert!(!holds(&cache_bytes(&v), MARKER), "no marker after the next flush");
     assert_eq!(a.read().search(MARKER, 5), []);
     drop((a, b));
-    // Locked while closed: the cache of a plain folder, then it is locked
-    // with no Quire running.
     put(dir.path(), "Later/L.md", &format!("# L\n{MARKER}\n"));
     drop(service(&v));
     assert!(holds(&cache_bytes(&v), MARKER));
@@ -539,9 +488,6 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     assert!(!holds(&cache_bytes(&v), MARKER), "purged before any segment is read");
 }
 
-/// Only regular files the manifest lists are indexed: a symlinked note and
-/// a note in a symlinked folder are refused; a new note is indexed whether
-/// its save told the manifest first or only the watcher saw it.
 #[cfg(unix)]
 #[test]
 fn only_files_the_manifest_lists_are_indexed() {
@@ -563,11 +509,9 @@ fn only_files_the_manifest_lists_are_indexed() {
     svc.flush();
     assert_eq!(view(&svc.read()), before, "the index is unchanged");
     assert_eq!(svc.read().search(MARKER, 5), []);
-    // A save: the manifest is told first, then the index.
     v.write(&np("Saved.md"), "# Saved\nfresh words\n").expect("write");
     let hash = m.note_written(&np("Saved.md"), b"# Saved\nfresh words\n");
     svc.upsert_hashed(np("Saved.md"), "# Saved\nfresh words\n".into(), hash);
-    // A file only the watcher saw.
     put(dir.path(), "Watched.md", "# Watched\nother words\n");
     svc.upsert(np("Watched.md"), "# Watched\nother words\n".into());
     svc.flush();
@@ -577,9 +521,6 @@ fn only_files_the_manifest_lists_are_indexed() {
     assert!(!holds(&cache_bytes(&v), MARKER), "nothing from outside the vault is cached");
 }
 
-/// A change another part of Quire read (sync, the editor) reaches the index
-/// through the manifest's one-row delta, without a scan; the same bytes
-/// again, or a scan finding them, change nothing more.
 #[test]
 fn an_observed_change_reaches_the_index_once() {
     let dir = tempfile::tempdir().expect("temp");
@@ -602,8 +543,6 @@ fn an_observed_change_reaches_the_index_once() {
     assert_eq!(view(&svc.read()), cold(&v));
 }
 
-/// One writer: the lock holder writes, the other process only reads; when
-/// the holder goes, the other takes over at its next flush.
 #[test]
 fn only_the_lock_holder_writes_and_another_takes_over() {
     let dir = tempfile::tempdir().expect("temp");
@@ -628,10 +567,6 @@ fn only_the_lock_holder_writes_and_another_takes_over() {
     assert_eq!(view(&c.read()), cold(&v));
 }
 
-/// A reload (after an import, an unlock for good, a vault switch) scans:
-/// an edit saved in the app without telling the manifest, and a file the
-/// manifest never saw, are what the index holds after it, never an older
-/// cached record or nothing.
 #[test]
 fn a_reload_scans_so_it_never_installs_an_older_record_or_drops_a_new_note() {
     let dir = tempfile::tempdir().expect("temp");
@@ -650,7 +585,6 @@ fn a_reload_scans_so_it_never_installs_an_older_record_or_drops_a_new_note() {
     assert_eq!(view(&svc.read()), cold(&v));
 }
 
-/// Storage whose scan listing fails, as a disk that went away would.
 struct NoListing(Arc<dyn quire_vault::Storage>);
 
 impl quire_vault::Storage for NoListing {
@@ -689,8 +623,6 @@ impl quire_vault::Storage for NoListing {
     }
 }
 
-/// When the scan at load fails, the index still holds every note, and the
-/// cache is neither read nor written: its rows aren't taken for dead.
 #[test]
 fn a_failed_scan_at_load_leaves_the_cache_alone() {
     let dir = tempfile::tempdir().expect("temp");
@@ -706,8 +638,6 @@ fn a_failed_scan_at_load_leaves_the_cache_alone() {
     assert_eq!(std::fs::read(&idx).expect("still there"), before, "not rewritten without the notes");
 }
 
-/// A folder locked while Quire was closed, with a `records.idx` that can't
-/// be used (damaged here): the old segments are deleted at load too.
 #[test]
 fn an_unusable_index_file_purges_the_segments_at_load() {
     let dir = tempfile::tempdir().expect("temp");
@@ -726,8 +656,6 @@ fn an_unusable_index_file_purges_the_segments_at_load() {
     assert!(!holds(&cache_bytes(&v), MARKER), "no segment left from before");
 }
 
-/// Every note copy in a segment is one a row points to: a row dropped for
-/// damage gets its segment written again, not left holding the old copy.
 #[test]
 fn a_dropped_row_gets_its_segment_rewritten() {
     let dir = tempfile::tempdir().expect("temp");
@@ -735,7 +663,6 @@ fn a_dropped_row_gets_its_segment_rewritten() {
     drop(service(&v));
     let idx = cache_dir(&v).join("records.idx");
     let mut rows = cache::read(&idx, Kind::RECORDS_INDEX, st::FORMAT, st::DERIVE_VERSION).and_then(|b| st::decode_index(&b)).expect("rows");
-    // One row now names another note's slot: its own copy is unreferenced.
     let (a, b) = (np("F0/N0.md"), np("F1/N1.md"));
     let other = rows[&b].slot;
     rows.get_mut(&a).expect("row").slot = other;
@@ -763,7 +690,6 @@ fn a_dropped_row_gets_its_segment_rewritten() {
     assert_eq!(copies, rows.len());
 }
 
-/// A newer build's `records.idx`: this build writes no segment either.
 #[test]
 fn a_newer_index_file_means_no_segment_is_written() {
     let dir = tempfile::tempdir().expect("temp");
@@ -779,8 +705,6 @@ fn a_newer_index_file_means_no_segment_is_written() {
     assert!(names.iter().all(|n| !n.starts_with("r-")), "{names:?}");
 }
 
-/// Every load is a new build of the index: document and term ids of the
-/// last one mean nothing in it.
 #[test]
 fn every_load_is_a_new_build() {
     let dir = tempfile::tempdir().expect("temp");
@@ -799,9 +723,6 @@ fn every_load_is_a_new_build() {
     assert_eq!(svc.read().build(), third, "an update is the same build");
 }
 
-/// Only the lock holder deletes segments: a process that finds no usable
-/// `records.idx` while another one writes (its first flush, or another
-/// derive version) leaves the files to that writer.
 #[test]
 fn a_reader_never_purges_the_writers_files_at_load() {
     let dir = tempfile::tempdir().expect("temp");
@@ -819,12 +740,10 @@ fn a_reader_never_purges_the_writers_files_at_load() {
     assert!(found.segments.is_empty(), "nothing read from an unusable index");
     assert_eq!(segments(&v).0, before, "the reader deleted none of the writer's segments");
     drop(a);
-    // With no writer left, the next load takes the lock and purges.
     let _ = Store::open(&v).expect("on disk").load(&[], 1);
     assert_eq!(segments(&v).0, Vec::<u64>::new());
 }
 
-/// The notes the meaning index has rows for, and those with passages.
 fn meaning_paths(svc: &IndexService) -> (std::collections::BTreeSet<NotePath>, std::collections::BTreeSet<NotePath>) {
     let sem = svc.semantic().expect("a meaning index after a load");
     let rows = sem.passages().map(|(_, p)| p.path.clone()).collect();
@@ -833,8 +752,6 @@ fn meaning_paths(svc: &IndexService) -> (std::collections::BTreeSet<NotePath>, s
     (rows, want)
 }
 
-/// Fable's review of I2a, B1: a start from the cache with nothing changed
-/// builds the meaning index (it used to stay empty until a note changed).
 #[test]
 fn a_warm_start_builds_the_meaning_index() {
     let dir = tempfile::tempdir().expect("temp");
@@ -849,8 +766,6 @@ fn a_warm_start_builds_the_meaning_index() {
     assert_eq!(rows, want, "a row for every note with a passage");
 }
 
-/// B1: a cached reload drops the rows of notes that went, and a switch to
-/// another vault keeps no row of the last one.
 #[test]
 fn a_cached_reload_and_a_vault_switch_rebuild_the_meaning_index() {
     let dir = tempfile::tempdir().expect("temp");
@@ -874,11 +789,6 @@ fn a_cached_reload_and_a_vault_switch_rebuild_the_meaning_index() {
     assert!(rows.iter().all(|p| p.as_str().starts_with("Elsewhere/")), "{rows:?}");
 }
 
-/// A reader loads while the writer keeps deleting and rewriting the cache
-/// (the app writing while `quire-cli mcp` starts): every load the reader
-/// makes, whatever state it finds the files in (no index file, an index
-/// naming segments not written yet or already deleted), answers exactly as
-/// a cold load, and the reader writes nothing.
 #[test]
 fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
     let dir = tempfile::tempdir().expect("temp");
@@ -915,9 +825,6 @@ fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
     assert_eq!(view(&warm.read()), want);
 }
 
-/// A reader that becomes the writer when the first one quits must not write
-/// rows naming segments that writer deleted after the reader loaded: it
-/// writes those notes again.
 #[test]
 fn a_reader_that_takes_over_rewrites_rows_whose_segment_is_gone() {
     let dir = tempfile::tempdir().expect("temp");
@@ -926,13 +833,11 @@ fn a_reader_that_takes_over_rewrites_rows_whose_segment_is_gone() {
     a.flush_cache();
     let b = service(&v);
     assert_eq!(b.notes_read(), 0);
-    // The writer rewrites its only segment (a changed note) and deletes the old one.
     put(dir.path(), "F1/N1.md", &note(1, 7));
     a.upsert(np("F1/N1.md"), note(1, 7));
     a.flush();
     a.flush_cache();
     drop(a);
-    // The reader sees the same change (its watcher), then takes over.
     b.upsert(np("F1/N1.md"), note(1, 7));
     b.flush();
     b.flush_cache();
@@ -953,8 +858,6 @@ fn one_shot(v: &Vault) -> IndexService {
     svc
 }
 
-/// A one-shot command writes the cache only when it is missing or more than
-/// 5 % of the notes were parsed; the report says what the load did.
 #[test]
 fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     let dir = tempfile::tempdir().expect("temp");
@@ -967,7 +870,6 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     drop(first);
     let idx = cache_dir(&v).join("records.idx");
     let written = std::fs::read(&idx).expect("a one-shot command writes a missing cache");
-    // Nothing changed: read only, and a warm start opens no file.
     let warm = one_shot(&v);
     let r = warm.load_report();
     assert!(r.cache_found && !r.writes, "{r:?}");
@@ -975,7 +877,6 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     assert_eq!(view(&warm.read()), cold(&v));
     drop(warm);
     assert_eq!(std::fs::read(&idx).expect("read"), written);
-    // Two of 40 notes changed (5 %): still read only; the stale notes are parsed.
     for i in [1, 2] {
         put(dir.path(), &format!("F{}/N{i}.md", i % 3), &note(i, 3));
     }
@@ -985,7 +886,6 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     assert_eq!(view(&few.read()), cold(&v));
     drop(few);
     assert_eq!(std::fs::read(&idx).expect("read"), written);
-    // A third (7.5 %): written.
     put(dir.path(), "F0/N3.md", &note(3, 3));
     let more = one_shot(&v);
     assert!(more.load_report().writes);
@@ -996,8 +896,6 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     assert_eq!(view(&warm.read()), cold(&v));
 }
 
-/// A flush out of time (on exit) keeps what it wrote: the index file names
-/// the segments written so far, and the next flush writes the rest.
 #[test]
 fn a_flush_out_of_time_keeps_what_it_wrote() {
     let dir = tempfile::tempdir().expect("temp");
@@ -1018,7 +916,6 @@ fn a_flush_out_of_time_keeps_what_it_wrote() {
             .and_then(|b| st::decode_index(&b))
             .map_or(0, |r| r.len())
     };
-    // A deadline already past: one segment, then the index file.
     assert!(!store.flush(&ix, Some(std::time::Instant::now())).expect("io"), "not all written");
     assert_eq!(rows(&v), st::SEGMENT_NOTES);
     let (on_disk, used) = segments(&v);
@@ -1033,8 +930,6 @@ fn a_flush_out_of_time_keeps_what_it_wrote() {
     assert_eq!(view(&warm.read()), cold(&v));
 }
 
-/// Vault A's notes in `F*/`, vault B's in `G/`: distinct paths, so a fit set
-/// says which vault it was made from.
 fn two_vaults(dir: &Path) -> (Vault, Vault) {
     let a = vault_of(&dir.join("a"), 12);
     for i in 0..12 {
@@ -1043,10 +938,6 @@ fn two_vaults(dir: &Path) -> (Vault, Vault) {
     (a, Vault::open_local(dir.join("b")).expect("vault"))
 }
 
-/// A switch drops the last vault's meaning model at once, and a fit of it
-/// still running when the switch came is never published: the next vault
-/// is searched by keyword until its own model is built, which holds only
-/// its notes.
 #[test]
 fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
     let dir = tempfile::tempdir().expect("temp");
@@ -1054,7 +945,6 @@ fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
     let svc = service(&a);
     svc.flush_semantic();
     assert!(svc.semantic().expect("A's model").fitted().iter().all(|p| p.as_str().starts_with('F')));
-    // Hold A's next fit until the switch is done.
     let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(1);
     let (started_tx, started_rx) = crossbeam_channel::bounded::<()>(1);
     let first = Arc::new(AtomicBool::new(true));
@@ -1064,7 +954,6 @@ fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
             let _ = go_rx.recv();
         }
     })));
-    // A reload of A: its fit starts and waits.
     svc.load_cached(a.clone(), Manifest::open(&a));
     svc.flush();
     started_rx.recv().expect("A's fit started");
@@ -1081,16 +970,12 @@ fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
     assert!(ix.paths().iter().all(|p| p.as_str().starts_with("G/")));
 }
 
-/// An update sent by a holder bound to vault A (a tool's write, a watcher
-/// event) whose turn comes after the index switched to B is dropped, even
-/// when the switch and the update are in one batch; one bound to B applies.
 #[test]
 fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
     let dir = tempfile::tempdir().expect("temp");
     let (a, b) = two_vaults(dir.path());
     let svc = service(&a);
     let epoch_a = svc.bound_to(&vault_folder(&a).expect("on disk")).expect("holds A");
-    // The forced interleaving: the update is queued after the switch.
     svc.detach();
     svc.load_cached(b.clone(), Manifest::open(&b));
     svc.upsert_bound(np("G/B0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
@@ -1112,9 +997,6 @@ fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
     assert_eq!(svc.read().search(MARKER, 5).len(), 1, "an update bound to B applies");
 }
 
-/// A one-shot load that doesn't write the cache (few notes changed) must not
-/// wake for a flush it will never make: before, the first due time fired
-/// again and again, a busy loop until the process ended.
 #[test]
 fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
     let dir = tempfile::tempdir().expect("temp");
@@ -1130,7 +1012,6 @@ fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
     assert!(r.parsed == 1 && !r.writes, "{r:?}");
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(svc.flush_wakeups(), 0, "no wake-up for a flush this process won't make");
-    // A writer with the same short wait wakes for its flush, once or so, and not again.
     let w = IndexService::spawn();
     w.set_cache_quiet(Duration::from_millis(20));
     w.load_cached(v.clone(), Manifest::open(&v));
@@ -1139,10 +1020,6 @@ fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
     assert!((1..=3).contains(&w.flush_wakeups()), "{}", w.flush_wakeups());
 }
 
-/// An update with the text the index holds already (a watcher's creation
-/// event delivered after the load read the file, as `FSEvents` on macOS does)
-/// changes nothing: the note keeps the file's time, as a load from the
-/// cache gives it. A new text is an update and takes the update's time.
 #[test]
 fn an_update_with_the_same_text_keeps_the_notes_time() {
     let dir = tempfile::tempdir().expect("temp");
@@ -1158,14 +1035,12 @@ fn an_update_with_the_same_text_keeps_the_notes_time() {
     assert_eq!(svc.read().modified(&p), Some(at_load), "the same text: the file's time stays");
     assert_eq!(view(&svc.read()), cold(&v));
     assert!(svc.version() > version);
-    // Through the cache as well.
     drop(svc);
     let warm = service(&v);
     let cached = warm.read().modified(&p);
     warm.upsert(p.clone(), note(4, 0));
     warm.flush();
     assert_eq!(warm.read().modified(&p), cached);
-    // A real change, written now, takes the file's new time.
     std::fs::write(dir.path().join("F1/N4.md"), note(4, 9)).expect("write");
     warm.upsert(p.clone(), note(4, 9));
     warm.flush();
@@ -1173,8 +1048,6 @@ fn an_update_with_the_same_text_keeps_the_notes_time() {
     assert_eq!(view(&warm.read()), cold(&v));
 }
 
-/// A note rewritten with the same text (or touched) gets the file's new
-/// time without being indexed again: what a cold load reports.
 #[test]
 fn a_rewrite_with_the_same_text_takes_the_files_new_time() {
     let dir = tempfile::tempdir().expect("temp");

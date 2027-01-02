@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Section-level search for agents and the panel (`docs/design/0.9.md` §C.1).
-//!
-//! A hit is a *part* of a note (a heading's text up to the next heading,
-//! split when long; [`crate::chunk::parts`]) with its line range, so a
-//! caller can read just that part. Keyword hits rank the parts of the
-//! notes BM25 finds by how much of the query each part covers; meaning hits
-//! are the semantic index's passages, which share the same boundaries. The
-//! two lists are fused by reciprocal rank, as note search does. Attachment
-//! pages (PDF text, OCR) are a third list when asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -24,20 +15,12 @@ use crate::scope::ScopeRead;
 use crate::semantic::SemanticIndex;
 use crate::tokenize::{fold_str, tokens};
 
-/// RRF constant, as in note search.
 const RRF_K: f32 = 60.0;
-/// Minimum cosine for a passage found by meaning alone.
 pub(crate) const MEANING_THRESHOLD: f32 = 0.2;
-/// Notes whose parts are ranked for keywords, per hit asked for (at least 20).
 const KEYWORD_NOTES_PER_HIT: usize = 3;
-/// How many distinct words a query needs before notes with only some of
-/// them are offered ([`Index::keyword_parts`]): with one or two, "some" is
-/// too loose to mean much.
 const FALLBACK_TERMS: usize = 3;
-/// BM25's term-frequency saturation, used for parts too.
 const K1: f32 = 1.2;
 
-/// Which documents to search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchKind {
     #[default]
@@ -46,23 +29,17 @@ pub enum SearchKind {
     All,
 }
 
-/// Narrow a search. Empty fields don't filter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SearchFilters {
-    /// Folder prefix, e.g. `Projects/` (case-insensitive).
     pub folder: Option<String>,
-    /// Every tag must be present (nested tags match their parent).
     pub tags: Vec<String>,
-    /// A `quire-view` condition: `status != done and author.name = Ada`.
     pub where_: Option<String>,
-    /// Unix ms bounds on the note's last change.
     pub modified_after: Option<i64>,
     pub modified_before: Option<i64>,
     pub kind: SearchKind,
 }
 
 impl SearchFilters {
-    /// Whether `where_` reads; the message says what's wrong.
     pub fn validate(&self) -> Result<(), String> {
         match &self.where_ {
             Some(w) if !w.trim().is_empty() => crate::views::parse_where(w).map(drop),
@@ -70,7 +47,6 @@ impl SearchFilters {
         }
     }
 
-    /// Filters that only notes have (attachments can't match them).
     const fn notes_only(&self) -> bool {
         !self.tags.is_empty() || self.where_.is_some() || self.modified_after.is_some() || self.modified_before.is_some()
     }
@@ -79,25 +55,16 @@ impl SearchFilters {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SectionHit {
     pub path: NotePath,
-    /// The part's heading text, `None` before the first heading. For an
-    /// attachment, "Page N".
     pub heading: Option<String>,
-    /// 1-based inclusive line range of the part. For an attachment, the page twice.
     pub lines: (u32, u32),
     pub snippet: String,
     pub score: f32,
     pub by_meaning: bool,
-    /// Found by keywords that match some of the query's words but not all:
-    /// the fallback when too few notes have every word. Ranked below the
-    /// hits that have them all.
     pub partial: bool,
-    /// 1-based page of an attachment hit (`None` for notes).
     pub page: Option<u32>,
 }
 
 impl SectionHit {
-    /// Where the hit is, for people: "paper.pdf p. 3" for a page of an
-    /// attachment, the note's path otherwise.
     pub fn place(&self) -> String {
         match self.page {
             Some(p) => format!("{} p. {p}", self.path.file_name()),
@@ -106,20 +73,15 @@ impl SectionHit {
     }
 }
 
-/// A candidate part while fusing.
 struct Cand {
     path: NotePath,
     heading: Option<String>,
     range: Range<usize>,
     score: f32,
     keyword: bool,
-    /// Found by some of the query's words, not all ([`Index::keyword_parts`]).
     partial: bool,
 }
 
-/// Fused hits in order: by score, best first, then path and place; but a
-/// partial keyword hit (even one meaning adds to) never before a hit with
-/// every word: those it would pass follow the last such hit, in order.
 fn order_hits(hits: &mut Vec<Cand>) {
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.path.cmp(&b.path)).then(a.range.start.cmp(&b.range.start)));
     let Some(last_full) = hits.iter().rposition(|c| c.keyword && !c.partial) else { return };
@@ -135,7 +97,6 @@ fn folder_ok(path: &NotePath, folder: Option<&str>) -> bool {
     })
 }
 
-/// `range` without trailing blank lines and spaces.
 fn trimmed(src: &str, range: &Range<usize>) -> Range<usize> {
     let body = &src[range.clone()];
     let keep = body.trim_end().len();
@@ -143,8 +104,6 @@ fn trimmed(src: &str, range: &Range<usize>) -> Range<usize> {
 }
 
 impl Index {
-    /// Notes that pass the filters (`None`: every note does). The `where`
-    /// condition is run over the notes `keep` accepts only.
     fn allowed(&self, f: &SearchFilters, keep: Keep<'_>) -> Option<HashSet<NotePath>> {
         let folder = f.folder.as_deref().map(|x| x.trim_matches('/').to_lowercase()).filter(|x| !x.is_empty());
         let where_rows: Option<HashSet<NotePath>> = match f.where_.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
@@ -172,13 +131,6 @@ impl Index {
         )
     }
 
-    /// Parts of notes matching `query`'s keywords, best first.
-    ///
-    /// Notes with every word come first. When fewer than `limit` notes have
-    /// them all and the query has [`FALLBACK_TERMS`] or more words (and no
-    /// phrase), notes with some of the words follow
-    /// (`FullText::rank_any_in`), marked `partial`: an
-    /// agent's question rarely has a note with every word.
     fn keyword_parts(
         &self,
         q: &Query,
@@ -189,8 +141,6 @@ impl Index {
     ) -> Vec<Cand> {
         let ft = &self.fulltext;
         let wanted = (limit * KEYWORD_NOTES_PER_HIT).max(20);
-        // The filters, `keep` last (it can be costly: an agent's policy), run on the best only;
-        // the others take no places all the same.
         let accept = |id: DocId| {
             let Some(p) = ft.path_of(id) else { return false };
             let Some(rec) = self.get(p) else { return false };
@@ -207,7 +157,6 @@ impl Index {
         let notes = named(crate::fulltext::best(ft.rank_in(q, scope.notes()), wanted, |a, b| ft.by_rank(*a, *b), |(id, _)| accept(*id)));
         let found = notes.len();
         let mut out = self.parts_of(notes, q, scope, false);
-        // The prefix (the last word, when the query doesn't end in a space) is a word here.
         let words: HashSet<&str> = q.terms.iter().chain(q.prefix.iter()).map(String::as_str).collect();
         if found < limit && words.len() >= FALLBACK_TERMS && q.phrases.is_empty() {
             let any = Query { terms: q.terms.iter().chain(q.prefix.iter()).cloned().collect(), prefix: None, ..q.clone() };
@@ -223,9 +172,6 @@ impl Index {
         out
     }
 
-    /// The parts of `notes` (ranked, best first) with their keyword scores,
-    /// best first: each part that uses one of the query's words, or a note's
-    /// first part when only its title or tags match.
     fn parts_of(&self, notes: Vec<(NotePath, f32)>, q: &Query, scope: ScopeRead<'_>, partial: bool) -> Vec<Cand> {
         let top = notes.first().map_or(1.0, |n| n.1.max(1e-6));
         let idf = |t: &str| self.fulltext.term_idf_in(t, scope.notes()).unwrap_or(0.0);
@@ -263,7 +209,6 @@ impl Index {
                     best_empty = Some(cand);
                 }
             }
-            // A note that matches only by its title or tags: its first part.
             if !any && let Some(c) = best_empty {
                 out.push(c);
             }
@@ -272,17 +217,10 @@ impl Index {
         out
     }
 
-    /// Search by section: keyword parts and meaning passages
-    /// fused, then attachment pages when `filters.kind` asks for them.
     pub fn search_sections(&self, semantic: Option<&SemanticIndex>, query: &str, filters: &SearchFilters, limit: usize) -> Vec<SectionHit> {
         self.search_sections_where(semantic, query, filters, limit, &|_| true)
     }
 
-    /// [`Self::search_sections`] over the notes `keep` accepts: the `limit`
-    /// best of those, so other notes take no places.
-    ///
-    /// Not for agents: the ranking's statistics count every note. An agent
-    /// searches through its view ([`Self::search_sections_in`]).
     pub fn search_sections_where(
         &self,
         semantic: Option<&SemanticIndex>,
@@ -294,11 +232,6 @@ impl Index {
         self.search_sections_with(semantic, query, filters, limit, keep, ScopeRead::Full)
     }
 
-    /// Search by section through a view (`docs/design/0.14-agent-index.md` §3.7):
-    /// what an index holding only the view's notes and pages gives, keyword
-    /// scores included. Given a view, a meaning model is used only if the
-    /// view holds every note ([`crate::Scoped::search_sections`] applies the
-    /// exact rule instead).
     pub fn search_sections_in(
         &self,
         semantic: Option<&SemanticIndex>,
@@ -310,7 +243,6 @@ impl Index {
         self.search_sections_checked(semantic.filter(|_| scope.meaning()), query, filters, limit, scope)
     }
 
-    /// [`Self::search_sections_in`] with `semantic` already allowed for `scope`.
     pub(crate) fn search_sections_checked(
         &self,
         semantic: Option<&SemanticIndex>,
@@ -343,7 +275,6 @@ impl Index {
                 let score = 1.0 / (RRF_K + rank as f32 + 1.0);
                 fused.insert((c.path.clone(), c.range.start), Cand { score, ..c });
             }
-            // Phrases ask for exact wording: no meaning hits.
             if q.phrases.is_empty()
                 && let Some(sem) = semantic
             {
@@ -378,7 +309,6 @@ impl Index {
         out
     }
 
-    /// Fuse meaning passages into `fused` (best passage per part).
     fn meaning_parts(
         &self,
         sem: &SemanticIndex,
@@ -401,7 +331,6 @@ impl Index {
             if q.exclude.iter().any(|x| folded.contains(x.as_str())) {
                 continue;
             }
-            // The index may be a moment behind the note: skip passages past its end.
             if c.range.end > src.len() || !src.is_char_boundary(c.range.start) || !src.is_char_boundary(c.range.end) {
                 continue;
             }
@@ -428,7 +357,6 @@ impl Index {
         }
     }
 
-    /// Attachment pages matching `q`, fused with the note hits by rank.
     fn merge_pages(
         &self,
         notes: Vec<SectionHit>,
@@ -440,7 +368,6 @@ impl Index {
     ) -> Vec<SectionHit> {
         let folder = filters.folder.as_deref().map(|x| x.trim_matches('/').to_lowercase()).filter(|x| !x.is_empty());
         let at = &self.attachment_text;
-        // (file, page, score), the file borrowed from the index.
         let ranked: Vec<(&str, usize, f32)> = at
             .rank_in(q, scope.pages())
             .into_iter()
@@ -449,7 +376,6 @@ impl Index {
                 Some((path, page.parse().ok()?, score))
             })
             .collect();
-        // The best pages; `keep` on those only.
         let pages = crate::fulltext::best(
             ranked,
             limit,
@@ -493,20 +419,16 @@ impl Index {
 }
 
 impl crate::actor::Scoped<'_> {
-    /// [`Index::search_sections_in`] through this view, with the meaning
-    /// model only when the view may use it ([`Self::semantic`]).
     pub fn search_sections(&self, query: &str, filters: &SearchFilters, limit: usize) -> Vec<SectionHit> {
         self.index().search_sections_checked(self.semantic(), query, filters, limit, self.scope())
     }
 }
 
 impl IndexService {
-    /// Search, returning the matching section of each hit.
     pub fn search_sections(&self, query: &str, filters: &SearchFilters, limit: usize) -> Vec<SectionHit> {
         self.search_sections_where(query, filters, limit, &|_| true)
     }
 
-    /// [`Self::search_sections`] over the notes `keep` accepts.
     pub fn search_sections_where(&self, query: &str, filters: &SearchFilters, limit: usize, keep: Keep<'_>) -> Vec<SectionHit> {
         let sem = self.semantic();
         self.read().search_sections_where(sem.as_deref(), query, filters, limit, keep)
@@ -535,24 +457,16 @@ mod tests {
         hits.iter().filter(|h| !h.by_meaning).map(|h| (h.path.to_string(), h.partial)).collect()
     }
 
-    /// A query whose words are all in a note finds it as before, and while
-    /// that fills `limit`, nothing else; below `limit`, notes with enough of
-    /// the rarer words follow, marked partial (one common word is not enough).
     #[test]
     fn notes_with_every_word_come_first_and_unmarked() {
         let s = svc(ROPES);
         s.set_meaning(false);
         let f = SearchFilters::default();
         assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 1)), [("Rope Notes.md".into(), false)]);
-        // "ropes" alone is in two of three notes: Editors.md has too little of the query.
         assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 10)), [("Rope Notes.md".into(), false)]);
-        // Two words: no fallback.
         assert_eq!(s.search_sections("undo oven ", &f, 10), []);
     }
 
-    /// A question in plain words has no note with every word; the notes
-    /// with its rarer words come back marked partial, best first, and an
-    /// exclusion still holds.
     #[test]
     fn a_question_with_no_note_of_every_word_finds_partial_matches() {
         let s = svc(ROPES);
@@ -564,12 +478,9 @@ mod tests {
         assert_eq!(hits.first(), Some(&("Rope Notes.md".into(), true)), "{hits:?}");
         assert!(hits.iter().all(|(p, partial)| *partial && p != "Bread.md"), "{hits:?}");
         assert_eq!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)), []);
-        // A phrase asks for exact wording: no fallback.
         assert_eq!(s.search_sections("\"cheap rope\" undo versions", &f, 10), []);
     }
 
-    /// A partial hit that meaning also finds stays below the hits with every
-    /// word, whatever its fused score.
     #[test]
     fn a_partial_hit_found_by_meaning_too_stays_below_full_ones() {
         let cand = |path: &str, score: f32, keyword: bool, partial: bool| Cand {
@@ -589,9 +500,7 @@ mod tests {
         ];
         order_hits(&mut hits);
         let order: Vec<&str> = hits.iter().map(|c| c.path.as_str()).collect();
-        // Meaning-only hits keep their place; partial ones wait for the full one.
         assert_eq!(order, ["Meaning.md", "Full.md", "Partial.md", "Partial 2.md", "Meaning 2.md"]);
-        // Through a search with meaning on: no partial hit before one with every word.
         let s = svc(&[
             ROPES[0],
             ROPES[1],
@@ -602,8 +511,6 @@ mod tests {
         assert!(hits[first_partial..].iter().all(|h| h.partial || h.by_meaning), "{hits:?}");
     }
 
-    /// Through an agent's view, the fallback is what an index of only the
-    /// view's notes gives: hidden notes neither appear nor move the ranking.
     #[test]
     fn partial_matches_through_a_view_ignore_hidden_notes() {
         let mut all: Vec<(String, String)> = ROPES.iter().map(|(p, t)| ((*p).to_string(), (*t).to_string())).collect();
@@ -627,8 +534,6 @@ mod tests {
         }
     }
 
-    /// A note the caller may not see (an agent's deny zone) takes no place
-    /// in the results: the next note gets it.
     #[test]
     fn notes_the_caller_may_not_see_take_no_places() {
         let s = svc(&[("A.md", "# A\n\nrocket rocket rocket\n"), ("B.md", "# B\n\nrocket\n"), ("C.md", "# C\n\nrocket fuel\n")]);
@@ -644,8 +549,6 @@ mod tests {
         assert!(hybrid.len() == 1 && hybrid[0].path != top);
     }
 
-    /// The `where` filter runs over the notes `keep` accepts, and a
-    /// condition with a line break (an added `limit:`) matches nothing.
     #[test]
     fn the_where_filter_sees_only_what_keep_accepts() {
         let s = svc(&[("Ideas.md", "---\nsalary: 50\n---\n# Ideas\n\npay\n"), ("HR/Bob.md", "---\nsalary: 900\n---\n# Bob\n\npay\n")]);
@@ -740,8 +643,6 @@ mod tests {
         assert_eq!(s.search_sections("boehm", &only, 5), []);
     }
 
-    /// Attachment pages a caller may not see take no places: `keep` applies
-    /// to pages as it does to notes (an agent's deny zone).
     #[test]
     fn hidden_attachment_pages_are_not_ranked() {
         let s = svc(&[("Notes.md", "# Notes\nsalary notes\n")]);
@@ -764,8 +665,6 @@ mod tests {
         }
     }
 
-    /// Timing on 2,000 notes (`docs/design/0.9.md` §9: ≤ 15 ms in release). Run with
-    /// `cargo test -p quire-index --release -- --ignored section_search_speed --nocapture`.
     #[test]
     #[ignore = "a benchmark"]
     fn section_search_speed() {
@@ -835,9 +734,6 @@ mod tests {
         assert!(hits.iter().all(|h| h.path.as_str() != "Bread.md"));
     }
 
-    /// `docs/design/0.14-agent-index.md` §4: in 0.14.0 a view that hides a note
-    /// searches by keyword only, and says nothing about it; one that hides
-    /// nothing keeps meaning search.
     #[test]
     fn a_view_that_hides_a_note_finds_nothing_by_meaning() {
         let s = svc(&[

@@ -1,33 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-view` blocks: saved queries over note properties.
-//!
-//! ````text
-//! ```quire-view
-//! from: "#project"          # tag, folder ("Projects/"), "all" or "tasks"
-//! where: status != done and due < 2026-12-01 and author.name = Ada
-//! sort: due asc
-//! group: status
-//! layout: kanban            # table | list | kanban | calendar | agenda | timeline | map
-//! fields: [title, status, due, tags]
-//! date: due
-//! new: Templates/Project.md # a "+ New" button: a note from this template
-//! swimlanes: priority       # kanban rows by a second property
-//! color.doing: blue         # a column's colour
-//! order.doing: [Tasks/B.md, Tasks/A.md]   # cards placed by hand, per column
-//! ```
-//! ````
-//!
-//! A spec is plain text inside a fenced block, so the note stays portable
-//! Markdown. [`run`] evaluates it against the read model. Fields may be
-//! dotted paths into nested front matter (`author.name`). `from: tasks`
-//! lists tasks instead of notes (fields `text, status, due, scheduled,
-//! start, done, priority, recurrence, path, note, tags`, and for 0.11
-//! `time_spent, time_estimate, contexts, projects`). Dates compare
-//! against `today`, `tomorrow`, `yesterday` and `today+7d`.
-//!
-//! [`dataview`] and [`tasks_query`] translate Obsidian's Dataview and Tasks
-//! query blocks into view specs, saying what they can't translate.
 
 use std::cmp::Ordering;
 
@@ -37,7 +9,6 @@ use quire_vault::NotePath;
 
 use crate::{Index, NoteRecord};
 
-/// The fence info string that marks a view block.
 pub const FENCE: &str = "quire-view";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,11 +18,8 @@ pub enum Layout {
     List,
     Kanban,
     Calendar,
-    /// Overdue, today, the next seven days, later, no date.
     Agenda,
-    /// By date, oldest first.
     Timeline,
-    /// Pins on a world outline, from `lat`/`lng` or `location: [lat, lng]`.
     Map,
 }
 
@@ -98,28 +66,19 @@ pub struct Filter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewSpec {
-    /// Any of these (an empty list means all notes).
     pub from: Vec<Source>,
-    /// All of these.
     pub filters: Vec<Filter>,
     pub sort: Option<(String, bool)>,
     pub group: Option<String>,
     pub layout: Layout,
     pub fields: Vec<String>,
     pub date: Option<String>,
-    /// Kanban column order; other values are appended.
     pub columns: Vec<String>,
     pub limit: Option<usize>,
-    /// Rows are tasks (`from: tasks`) rather than notes.
     pub tasks: bool,
-    /// Template for the "+ New" button (`new: Templates/Project.md`).
     pub new: Option<String>,
-    /// Kanban rows (swimlanes) by this field.
     pub lanes: Option<String>,
-    /// Column colours (`color.doing: blue`), by column.
     pub colors: Vec<(String, String)>,
-    /// Cards placed by hand (`order.doing: [a, b]`): card ids by column.
-    /// Cards not listed follow, in the view's sort order.
     pub order: Vec<(String, Vec<String>)>,
 }
 
@@ -145,7 +104,6 @@ impl Default for ViewSpec {
 }
 
 fn strip_comment(v: &str) -> &str {
-    // `# comment` after whitespace, outside quotes.
     let mut in_quote = None;
     for (i, c) in v.char_indices() {
         match c {
@@ -173,7 +131,6 @@ fn list(v: &str) -> Vec<String> {
     inner.split(',').map(unquote).filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).collect()
 }
 
-/// `key: value`, where a quoted part of the key (`order."a: b"`) may hold `:`.
 fn split_line(t: &str) -> Option<(&str, &str)> {
     let mut quote = false;
     let mut esc = false;
@@ -189,7 +146,6 @@ fn split_line(t: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Card ids in `[a, "b, c"]`, case kept.
 fn id_list(v: &str) -> Vec<String> {
     let v = v.trim();
     let inner = v.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(v);
@@ -211,7 +167,6 @@ fn id_list(v: &str) -> Vec<String> {
     out.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
-/// `[a, "b, c"]`: the value of an `order.<column>` line.
 pub fn format_id_list(ids: &[String]) -> String {
     let items: Vec<String> = ids
         .iter()
@@ -226,8 +181,6 @@ pub fn format_id_list(ids: &[String]) -> String {
     format!("[{}]", items.join(", "))
 }
 
-/// A column named in `order.<column>` / `color.<column>`: `(none)` is the
-/// column of rows without a value; quotes are taken off.
 fn column_name(raw: &str) -> String {
     let raw = raw.trim();
     let c = match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
@@ -251,13 +204,10 @@ fn column_name(raw: &str) -> String {
     if c == "(none)" { String::new() } else { c }
 }
 
-/// How a column is written in `order.<column>` (the inverse of `column_name`).
 pub fn column_key(column: &str) -> String {
     if column.is_empty() {
         "(none)".into()
     } else if column.contains([':', '#', '"', '\'', '\\']) || column != column.trim() {
-        // Quotes and backslashes are escaped, so every name reads back as
-        // itself (0.11 review L11: `"` became `'`, and its order was lost).
         format!("\"{}\"", column.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         column.to_string()
@@ -286,12 +236,6 @@ fn parse_filter(clause: &str) -> Result<Filter, String> {
     Err(format!("can't read the condition “{c}” (try: status != done)"))
 }
 
-/// Parse a lone condition, as callers pass it in a `where` argument
-/// (`status != done and due < today`): a spec with only those filters.
-///
-/// A line break is refused: spliced into `where: …`, it would start new
-/// keys (`limit:`, `sort:`) that cut the rows before a caller filters them
-/// for what it may show, and how many were cut says what it may not.
 pub fn parse_where(condition: &str) -> Result<ViewSpec, String> {
     if condition.contains(['\n', '\r']) {
         return Err("a condition is one line: remove the line break".to_string());
@@ -300,7 +244,6 @@ pub fn parse_where(condition: &str) -> Result<ViewSpec, String> {
     Ok(ViewSpec { filters: spec.filters, ..ViewSpec::default() })
 }
 
-/// Parse a view block's body.
 pub fn parse(src: &str) -> Result<ViewSpec, String> {
     let mut spec = ViewSpec::default();
     for line in src.lines() {
@@ -391,7 +334,6 @@ pub fn parse(src: &str) -> Result<ViewSpec, String> {
     Ok(spec)
 }
 
-/// A field's value for a note: built-ins first, then front matter.
 pub fn field(r: &NoteRecord, name: &str) -> Option<String> {
     let v = match name {
         "title" => r.title.clone(),
@@ -410,7 +352,6 @@ pub fn field(r: &NoteRecord, name: &str) -> Option<String> {
         }
         _ => {
             return property(r, name).map(Value::display).filter(|s| !s.is_empty()).or_else(|| {
-                // 0.12: an inline field holding links (`up:: [[X]]`) reads as its targets.
                 let v = typed_targets(r, name);
                 (!v.is_empty()).then(|| v.join(", "))
             });
@@ -419,8 +360,6 @@ pub fn field(r: &NoteRecord, name: &str) -> Option<String> {
     Some(v)
 }
 
-/// The notes a note links to (names as written, each once); with `field`,
-/// only links in that field (`up`, `supports`).
 pub fn outlinks(r: &NoteRecord, field: Option<&str>) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for l in r.links.iter().filter(|l| l.is_internal() && !l.target.is_empty()) {
@@ -434,8 +373,6 @@ pub fn outlinks(r: &NoteRecord, field: Option<&str>) -> Vec<String> {
     v
 }
 
-/// The targets of the links in field `name` (front matter or inline;
-/// `outlinks.<type>` for one type), each once.
 pub fn typed_targets(r: &NoteRecord, name: &str) -> Vec<String> {
     let key = quire_markdown::fields::normalize_key(name);
     if let Some(f) = key.strip_prefix("outlinks.").or_else(|| key.strip_prefix("file.links.")) {
@@ -447,12 +384,10 @@ pub fn typed_targets(r: &NoteRecord, name: &str) -> Vec<String> {
     outlinks(r, Some(&key))
 }
 
-/// Equal ignoring case, or naming the same note (`[[Rope|r]]` = `Rope`).
 fn same_value(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || link_target(a).eq_ignore_ascii_case(link_target(b))
 }
 
-/// A value as a link target: `[[X|y]]` and `[[X#h]]` → `X`; other text as it is.
 fn link_target(v: &str) -> &str {
     let t = v.trim().trim_start_matches('!');
     match t.strip_prefix("[[").and_then(|x| x.strip_suffix("]]")) {
@@ -461,7 +396,6 @@ fn link_target(v: &str) -> &str {
     }
 }
 
-/// A front-matter value by name or dotted path (`author.name`), ignoring case.
 pub fn property<'a>(r: &'a NoteRecord, name: &str) -> Option<&'a Value> {
     let ci =
         |m: &'a std::collections::BTreeMap<String, Value>, k: &str| m.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).map(|(_, v)| v);
@@ -493,12 +427,10 @@ fn list_values(r: &NoteRecord, name: &str) -> Vec<String> {
     }
 }
 
-/// Compare as numbers, then dates/strings (ISO dates sort as strings).
 pub fn compare(a: &str, b: &str) -> Ordering {
     SortValue::of(a).cmp_to(&SortValue::of(b))
 }
 
-/// A value as [`compare`] sees it, worked out once for a sort.
 struct SortValue {
     number: Option<f64>,
     lower: String,
@@ -517,7 +449,6 @@ impl SortValue {
     }
 }
 
-/// Days since 1970-01-01 for a civil date (proleptic Gregorian).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -539,7 +470,6 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// `YYYY-MM-DD` moved by `days`.
 fn add_days(date: &str, days: i64) -> Option<String> {
     if !frontmatter::is_date(date) {
         return None;
@@ -550,7 +480,6 @@ fn add_days(date: &str, days: i64) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 
-/// `today`, `tomorrow`, `yesterday`, `today+7d`, `today-1w` as a date; other values as they are.
 pub fn resolve_date(value: &str, today: &str) -> String {
     let v = value.trim().to_ascii_lowercase();
     let offset = match v.as_str() {
@@ -576,7 +505,6 @@ pub fn resolve_date(value: &str, today: &str) -> String {
     offset.and_then(|d| add_days(today, d)).unwrap_or_else(|| value.to_string())
 }
 
-/// What a filter needs from a row (a note or a task).
 trait Fields {
     fn get(&self, name: &str) -> Option<String>;
     fn list(&self, name: &str) -> Vec<String>;
@@ -607,7 +535,6 @@ fn matches(r: &impl Fields, f: &Filter, today: &str) -> bool {
         Op::Eq => have.is_some_and(|h| same_value(&h, &want) || r.list(&f.field).iter().any(|v| same_value(v, &want))),
         Op::Gt | Op::Lt | Op::Ge | Op::Le => {
             let Some(h) = have else { return false };
-            // Dates compare by their day so `due < 2026-12-01` works with times.
             let h = if frontmatter::is_date(&h) && frontmatter::is_date(&want) { h[..10].to_string() } else { h };
             let o = compare(&h, &want);
             match f.op {
@@ -620,16 +547,13 @@ fn matches(r: &impl Fields, f: &Filter, today: &str) -> bool {
     }
 }
 
-/// A task as a row of a `from: tasks` view.
 struct TaskFields<'a> {
     note: &'a NoteRecord,
     task: Task,
-    /// For a task note: what the note says beyond the task.
     info: Option<quire_plan::task_note::TaskNote>,
 }
 
 impl TaskFields<'_> {
-    /// Minutes spent: a note's sessions, or an inline task's `[time:: …]`.
     fn spent(&self) -> Option<u32> {
         match &self.info {
             Some(n) => Some(n.spent(&quire_base::dates::now_local())).filter(|m| *m > 0),
@@ -644,7 +568,6 @@ impl TaskFields<'_> {
         }
     }
 
-    /// A note's own status (`doing`), else open or done.
     fn status(&self) -> String {
         match &self.info {
             Some(n) if !n.status.is_empty() => n.status.clone(),
@@ -676,8 +599,6 @@ impl Fields for TaskFields<'_> {
             "recurrence" | "repeat" => t.recurrence.clone(),
             "reminder" => t.reminder.clone(),
             "time" => t.time_block.as_ref().map(|(a, b)| if b.is_empty() { a.clone() } else { format!("{a}–{b}") }),
-            // When it's planned: due, else scheduled, else start; a time
-            // block in a daily note (`2026-11-03.md`) is on that day.
             "date" => t
                 .due
                 .clone()
@@ -696,7 +617,6 @@ impl Fields for TaskFields<'_> {
         match (name, &self.info) {
             ("tags", Some(n)) => n.tags.iter().cloned().chain(task_tags(&self.task.text)).collect(),
             ("tags", None) => task_tags(&self.task.text),
-            // `status = open` and `status = done` still work on notes with their own statuses.
             ("status", Some(_)) => vec![self.status(), if self.task.done { "done" } else { "open" }.to_string()],
             ("contexts", Some(n)) => n.contexts.clone(),
             ("projects", Some(n)) => n.projects.clone(),
@@ -705,7 +625,6 @@ impl Fields for TaskFields<'_> {
     }
 }
 
-/// `#tags` in a task's text, without `#`.
 fn task_tags(text: &str) -> Vec<String> {
     text.split_whitespace()
         .filter_map(|w| w.strip_prefix('#'))
@@ -714,15 +633,11 @@ fn task_tags(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A task note (`type: task`, or the `task` tag) as a task row (title is the text).
 fn note_as_task(r: &NoteRecord) -> Option<quire_plan::task_note::TaskNote> {
     let prefs = quire_plan::task_note::TaskPrefs::default();
     quire_plan::task_note::read(&r.properties, &r.title, &prefs, quire_base::dates::now_local().offset().seconds())
 }
 
-/// A note's place on a map: `lat` and `lng` (or `lon`, `latitude`,
-/// `longitude`), or `location: [lat, lng]` (also `coordinates`, or
-/// `"lat, lng"` text). `None` when missing or out of range.
 pub fn location(r: &NoteRecord) -> Option<(f64, f64)> {
     let num = |names: &[&str]| names.iter().find_map(|n| property(r, n)).and_then(Value::as_str).and_then(|s| s.trim().parse::<f64>().ok());
     let pair = num(&["lat", "latitude"]).zip(num(&["lng", "lon", "long", "longitude"])).or_else(|| {
@@ -737,30 +652,19 @@ pub fn location(r: &NoteRecord) -> Option<(f64, f64)> {
 pub struct ViewRow {
     pub path: NotePath,
     pub title: String,
-    /// One per `spec.fields`, "" when missing.
     pub cells: Vec<String>,
-    /// Group key (kanban column), "" when missing.
     pub group: String,
-    /// `YYYY-MM-DD` for calendar layout.
     pub date: Option<String>,
-    /// For a `from: tasks` row: the task.
     pub task: Option<TaskRow>,
-    /// Swimlane key (`swimlanes:`), "" when missing or not asked for.
     pub lane: String,
-    /// What `order.<column>` lists: the note's path, or for an inline task
-    /// `path#text`.
     pub id: String,
 }
 
-/// The task behind a row of a `from: tasks` view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRow {
     pub task: Task,
-    /// A note with `type: task` rather than a checklist line.
     pub is_note: bool,
-    /// The note's status as written, or `open`/`done`.
     pub status: String,
-    /// Minutes spent and estimated.
     pub spent: Option<u32>,
     pub estimate: Option<u32>,
 }
@@ -768,15 +672,11 @@ pub struct TaskRow {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ViewResult {
     pub rows: Vec<ViewRow>,
-    /// Kanban columns in display order ("" = no value).
     pub groups: Vec<String>,
-    /// Matches before `limit` was applied.
     pub total: usize,
-    /// Swimlanes in display order, when the spec asks for them.
     pub lanes: Vec<String>,
 }
 
-/// Resolve `./x` against the folder of the note holding the view.
 fn resolve_folder(f: &str, current: Option<&NotePath>) -> String {
     match f.strip_prefix("./").or_else(|| (f == ".").then_some("")) {
         Some(rest) => {
@@ -797,10 +697,8 @@ fn in_folder(path: &str, folder: &str) -> bool {
         || (path.len() > folder.len() && path[..folder.len()].eq_ignore_ascii_case(folder) && path.as_bytes()[folder.len()] == b'/')
 }
 
-/// Agenda groups in display order.
 pub const AGENDA_GROUPS: [&str; 5] = ["Overdue", "Today", "Next 7 days", "Later", "No date"];
 
-/// The agenda group for a date.
 pub fn agenda_group(date: Option<&str>, today: &str) -> &'static str {
     let Some(d) = date.filter(|d| frontmatter::is_date(d)).map(|d| &d[..10]) else { return AGENDA_GROUPS[4] };
     let week = resolve_date("today+7d", today);
@@ -812,15 +710,12 @@ pub fn agenda_group(date: Option<&str>, today: &str) -> &'static str {
     }
 }
 
-/// Sort rows by the spec. Each row's keys are computed once, not in every
-/// comparison: they allocate, and a view can have 50,000 rows.
 fn sort_rows<T>(rows: &mut Vec<(T, ViewRow)>, spec: &ViewSpec, get: impl Fn(&T, &str) -> Option<String>) {
     match &spec.sort {
         Some((f, desc)) => {
             let mut keyed: Vec<_> =
                 rows.drain(..).map(|(t, r)| ((get(&t, f).map(|v| SortValue::of(&v)), r.title.to_lowercase()), (t, r))).collect();
             keyed.sort_by(|((a, ta), _), ((b, tb), _)| {
-                // Missing values sort last either way.
                 let o = match (a, b) {
                     (Some(x), Some(y)) => {
                         let o = x.cmp_to(y);
@@ -842,28 +737,19 @@ fn sort_rows<T>(rows: &mut Vec<(T, ViewRow)>, spec: &ViewSpec, get: impl Fn(&T, 
     }
 }
 
-/// `values` without exact repeats, each kept where it first appears.
 fn first_of_each(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     values.filter(|v| seen.insert(v.clone())).collect()
 }
 
-/// Evaluate a spec. `today` is `YYYY-MM-DD`, used by `where: due < today`.
-/// `current` is the note holding the view: it's left out of the results,
-/// and `from: ./Folder/` is relative to it.
 pub fn run(spec: &ViewSpec, index: &Index, today: &str, current: Option<&NotePath>) -> ViewResult {
     run_over(spec, index, today, current, &|_| true)
 }
 
-/// [`run`] over only the notes `keep` accepts: rows, groups, lanes and the
-/// total are all computed from those (an agent's view never counts or
-/// groups by notes it may not see).
 pub fn run_over(spec: &ViewSpec, index: &Index, today: &str, current: Option<&NotePath>, keep: &dyn Fn(&NotePath) -> bool) -> ViewResult {
     run_in(spec, index.records(), today, current, keep)
 }
 
-/// [`run_over`] over any set of notes (0.12: the vault index joined with
-/// the notes of unlocked locked folders, [`crate::Joined::records`]).
 pub fn run_in<'a>(
     spec: &ViewSpec,
     records: impl Iterator<Item = &'a NoteRecord>,
@@ -873,8 +759,6 @@ pub fn run_in<'a>(
 ) -> ViewResult {
     let folders: Vec<Option<String>> =
         spec.from.iter().map(|s| if let Source::Folder(f) = s { Some(resolve_folder(f, current)) } else { None }).collect();
-    // `keep` (an agent's policy, say) can be costly: it is asked only about
-    // notes that pass the cheaper tests first.
     let notes = records.filter(|r| {
         spec.from.is_empty()
             || spec.from.iter().zip(&folders).any(|(s, folder)| match s {
@@ -906,7 +790,6 @@ pub fn run_in<'a>(
                 (t, row)
             })
             .collect();
-        // Priorities sort by rank (highest first), not by name; times by minutes.
         sort_rows(&mut rows, spec, |t, f| {
             t.get(match f {
                 "priority" => "priority_rank",
@@ -934,7 +817,6 @@ pub fn run_in<'a>(
         rows.into_iter().map(|(_, r)| r).collect()
     };
     if matches!(spec.layout, Layout::Agenda | Layout::Timeline) {
-        // Agenda: by date bucket; timeline: by date. Undated rows go last.
         rows.sort_by(|a, b| (a.date.is_none(), &a.date).cmp(&(b.date.is_none(), &b.date)));
         if spec.layout == Layout::Agenda {
             for r in &mut rows {
@@ -952,11 +834,8 @@ pub fn run_in<'a>(
         groups.extend(AGENDA_GROUPS.iter().filter(|g| rows.iter().any(|r| r.group == **g)).map(|g| (*g).to_string()));
     } else if spec.group.is_some() {
         groups.extend(spec.columns.iter().cloned());
-        // Exact repeats go first (most rows share a group); the sort is
-        // stable, so the same spelling of each group is kept below.
         let mut seen: Vec<String> =
             first_of_each(rows.iter().map(|r| &r.group).filter(|g| !groups.iter().any(|c| c.eq_ignore_ascii_case(g))).cloned());
-        // Priorities by rank (highest first), else by name; no value last.
         let by_rank = spec.group.as_deref() == Some("priority");
         seen.sort_by_cached_key(|g| {
             let rank = if by_rank { quire_markdown::tasks::priority_rank(quire_markdown::tasks::parse_priority(g)) } else { 0 };
@@ -976,9 +855,6 @@ pub fn run_in<'a>(
     ViewResult { rows, groups, total, lanes }
 }
 
-/// Put the cards `order` lists first in their column, in its order; the
-/// others keep their place after them. A card listed under another column
-/// than its own (it was moved since) is placed by its own column's list only.
 fn apply_order(rows: &mut [ViewRow], order: &[(String, Vec<String>)]) {
     if order.is_empty() {
         return;
@@ -993,20 +869,12 @@ fn apply_order(rows: &mut [ViewRow], order: &[(String, Vec<String>)]) {
     rows.sort_by_cached_key(pos);
 }
 
-/// The `order.<column>` list after dropping card `id` at `index`.
-///
-/// `cards` are the column's cards in the order they show, the moved card
-/// included or not. Ids no longer in the column are dropped, so the list
-/// stays short.
 pub fn reorder(cards: &[String], id: &str, index: usize) -> Vec<String> {
     let mut v: Vec<String> = cards.iter().filter(|c| *c != id).cloned().collect();
     v.insert(index.min(v.len()), id.to_string());
     v
 }
 
-/// The note's text with the view block `block` changed: `key` set to
-/// `value` (a line replaced in place, or added before the closing fence),
-/// or removed with `None`. Other lines keep their bytes.
 pub fn set_block_key(src: &str, block: &ViewBlock, key: &str, value: Option<&str>) -> Option<String> {
     let mut lines: Vec<&str> = src.split_inclusive('\n').collect();
     if block.close_line >= lines.len() || block.open_line >= block.close_line {
@@ -1028,17 +896,13 @@ pub fn set_block_key(src: &str, block: &ViewBlock, key: &str, value: Option<&str
     Some(lines.concat())
 }
 
-/// A view block found in a note: the spec's text and where it sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewBlock {
     pub spec: String,
-    /// Line of the opening fence.
     pub open_line: usize,
-    /// Line of the closing fence; the view renders below it.
     pub close_line: usize,
 }
 
-/// Find ```` ```quire-view ```` blocks in a note.
 pub fn find_blocks(src: &str) -> Vec<ViewBlock> {
     let mut out = Vec::new();
     let mut open: Option<(usize, String, String)> = None;
@@ -1065,13 +929,9 @@ pub fn find_blocks(src: &str) -> Vec<ViewBlock> {
     out
 }
 
-/// A query from another app translated into a view spec.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Translation {
-    /// The `quire-view` text, without fences.
     pub spec: String,
-    /// What couldn't be translated, in plain words. The view is shown
-    /// without those parts.
     pub unsupported: Vec<String>,
 }
 
@@ -1091,12 +951,10 @@ impl Translation {
     }
 }
 
-/// Quote a filter value if it has spaces or operator characters.
 fn view_value(v: &str) -> String {
     if v.contains([' ', '=', '<', '>', '!', '#', ',']) || v.is_empty() { format!("\"{}\"", v.replace('"', "")) } else { v.to_string() }
 }
 
-/// Split at top-level occurrences of `sep` (case-insensitive word), outside quotes and brackets.
 fn split_top(s: &str, sep: &str) -> Vec<String> {
     let mut out = Vec::new();
     let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0);
@@ -1129,13 +987,11 @@ fn split_top(s: &str, sep: &str) -> Vec<String> {
     out
 }
 
-/// Dataview (DQL) queries: `TABLE/LIST/TASK … FROM … WHERE … SORT … LIMIT n`.
 pub mod dataview {
     use super::{Translation, split_top, view_value};
 
     const CLAUSES: [&str; 6] = ["FROM", "WHERE", "SORT", "GROUP BY", "FLATTEN", "LIMIT"];
 
-    /// A Dataview field as a view field, or why not.
     fn field(f: &str, tasks: bool) -> Result<String, String> {
         let f = f.trim();
         let lower = f.to_ascii_lowercase();
@@ -1145,7 +1001,6 @@ pub mod dataview {
             "file.folder" => "folder".into(),
             "file.path" => "path".into(),
             "file.tags" | "file.etags" => "tags".into(),
-            // 0.12: links, and the links in a typed field (`file.outlinks`, `up`).
             "file.outlinks" | "file.links" => "outlinks".into(),
             "completed" if tasks => "status".into(),
             "text" if tasks => "text".into(),
@@ -1163,10 +1018,8 @@ pub mod dataview {
         })
     }
 
-    /// A literal: `"text"`, `date(today)`, `date(2026-12-01)`, a number or word.
     fn literal(v: &str) -> Option<String> {
         let v = v.trim();
-        // 0.12: a link literal `[[Note]]` compares by its target.
         if let Some(inner) = v.strip_prefix("[[").and_then(|r| r.strip_suffix("]]"))
             && !inner.contains(['[', ']'])
         {
@@ -1191,7 +1044,6 @@ pub mod dataview {
 
     fn condition(c: &str, tasks: bool, out: &mut Translation) -> Option<String> {
         let mut c = c.trim();
-        // Outer brackets around the whole condition: `(a = 1)`.
         while c.starts_with('(') && c.ends_with(')') && c[1..c.len() - 1].find(')').is_none_or(|close| c[1..=close].contains('(')) {
             c = c[1..c.len() - 1].trim();
         }
@@ -1227,7 +1079,6 @@ pub mod dataview {
         field(c, tasks).ok().map(|f| format!("{f} exists"))
     }
 
-    /// Translate a ```` ```dataview ```` block.
     pub fn translate(query: &str) -> Translation {
         let mut out = Translation::default();
         let text: String =
@@ -1236,7 +1087,6 @@ pub mod dataview {
         let kind = upper.split_whitespace().next().unwrap_or("");
         let tasks = kind == "TASK";
         let head_len = kind.len();
-        // Find where each clause starts.
         let mut marks: Vec<(usize, &str)> = Vec::new();
         for c in CLAUSES {
             let mut from = 0;
@@ -1381,15 +1231,12 @@ pub mod dataview {
     }
 }
 
-/// Obsidian Tasks query blocks (```` ```tasks ````), one instruction a line.
 pub mod tasks_query {
     use super::{Translation, view_value};
 
     const DATE_FIELDS: [(&str, &str); 5] =
         [("due", "due"), ("scheduled", "scheduled"), ("starts", "start"), ("start", "start"), ("done", "done")];
 
-    /// A date the views understand: a day, `today`/`tomorrow`/`yesterday`,
-    /// `in 7 days`, `in 2 weeks`, `3 days ago`.
     fn date_word(v: &str) -> Option<String> {
         let v = v.trim().to_ascii_lowercase();
         let words: Vec<&str> = v.split_whitespace().collect();
@@ -1457,7 +1304,6 @@ pub mod tasks_query {
         })
     }
 
-    /// Translate a ```` ```tasks ```` block.
     pub fn translate(query: &str) -> Translation {
         let mut out = Translation::default();
         let mut conds: Vec<String> = Vec::new();
@@ -1482,7 +1328,7 @@ pub mod tasks_query {
                 continue;
             }
             if l.starts_with("hide ") || l.starts_with("show ") {
-                continue; // display options don't change which tasks match
+                continue;
             }
             if l.starts_with('(') || l.starts_with("not (") || l.contains(") and (") || l.contains(") or (") {
                 out.skip(format!("“{raw}” (boolean combinations)"));
@@ -1584,17 +1430,14 @@ pub mod tasks_query {
     }
 }
 
-/// A Dataview or Tasks block found in a note, rendered by Quire in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompatBlock {
-    /// `dataview`, `tasks` or `dataviewjs`.
     pub lang: String,
     pub body: String,
     pub open_line: usize,
     pub close_line: usize,
 }
 
-/// Find ```` ```dataview ````, ```` ```dataviewjs ```` and ```` ```tasks ```` blocks.
 pub fn find_compat_blocks(src: &str) -> Vec<CompatBlock> {
     let mut out = Vec::new();
     let mut open: Option<(usize, String, String, String)> = None;
@@ -1623,7 +1466,6 @@ pub fn find_compat_blocks(src: &str) -> Vec<CompatBlock> {
 }
 
 impl CompatBlock {
-    /// The block as a view spec (`dataviewjs` can't be translated).
     pub fn translate(&self) -> Translation {
         match self.lang.as_str() {
             "dataview" => dataview::translate(&self.body),
@@ -1657,8 +1499,6 @@ mod tests {
         r.rows.iter().map(|r| r.title.as_str()).collect()
     }
 
-    /// A `where` argument is one condition: a line break could add
-    /// `limit:` and cut rows before the caller hides what it may not show.
     #[test]
     fn a_where_condition_is_one_line() {
         let ix = index();
@@ -1668,7 +1508,6 @@ mod tests {
         for bad in ["status != done\nlimit: 1", "status != done\rsort: title", "status != done\r\nlimit: 1"] {
             assert!(parse_where(bad).unwrap_err().contains("line break"), "{bad:?}");
         }
-        // Rows come only from the notes `keep` accepts, whatever the order.
         let keep = |p: &NotePath| !p.as_str().starts_with("Notes/");
         let kept = run_over(&spec, &ix, "2026-11-10", None, &keep);
         assert_eq!(kept.rows.len(), 2);
@@ -1689,9 +1528,6 @@ mod tests {
         assert!(parse("nonsense").is_err());
     }
 
-    /// The sort keys are worked out once per row: the order is what comparing
-    /// in every step gave (numbers as numbers, then text without case, missing
-    /// values last, ties by title), and a group keeps the spelling of its first row.
     #[test]
     fn sorting_with_keys_worked_out_once_keeps_the_order() {
         let mut ix = Index::new();
@@ -1913,7 +1749,6 @@ mod tests {
         assert_eq!(titles(&r), vec!["Calls"], "front-matter tags of a task note");
     }
 
-    /// Manual card order: parse, run, move a card, write the block back, run again.
     #[test]
     fn kanban_order_round_trip() {
         let mut ix = Index::new();
@@ -1932,7 +1767,6 @@ mod tests {
         assert_eq!(col(&r, "todo"), ["C", "A", "B", "E"], "listed first, the rest by title");
         assert_eq!(r.lanes, ["high", "low", ""], "lanes by priority rank, empty last");
         assert_eq!(r.rows.iter().find(|x| x.title == "D").unwrap().lane, "low");
-        // Drag E to the top of `todo`.
         let ids: Vec<String> = r.rows.iter().filter(|x| x.group == "todo").map(|x| x.id.clone()).collect();
         let order = reorder(&ids, "P/E.md", 0);
         assert_eq!(order, ["P/E.md", "P/C.md", "P/A.md", "P/B.md"]);
@@ -1940,7 +1774,6 @@ mod tests {
         assert_eq!(out, note.replace("order.todo: [P/C.md, P/A.md]", "order.todo: [P/E.md, P/C.md, P/A.md, P/B.md]"));
         let r = run(&parse(&find_blocks(&out)[0].spec).unwrap(), &ix, "2026-11-06", None);
         assert_eq!(col(&r, "todo"), ["E", "C", "A", "B"]);
-        // A new column's order goes before the fence; odd names are quoted and read back.
         let out2 = set_block_key(
             &out,
             &find_blocks(&out)[0],
@@ -1951,7 +1784,6 @@ mod tests {
         assert!(out2.contains("order.\"to: do\": [\"a, b\", P/x.md]\n```\nafter"), "{out2}");
         let spec = parse(&find_blocks(&out2)[0].spec).unwrap();
         assert_eq!(spec.order[1], ("to: do".to_string(), vec!["a, b".to_string(), "P/x.md".to_string()]));
-        // Removing a key; the rest of the note is untouched.
         let back = set_block_key(&out2, &find_blocks(&out2)[0], "order.\"to: do\"", None).unwrap();
         assert_eq!(back, out);
     }
@@ -1973,8 +1805,6 @@ mod tests {
         assert_eq!(parse("layout: map").unwrap().layout, Layout::Map);
     }
 
-    /// 0.11 review L11: a column whose name holds `"` or `\\` keeps its
-    /// order (its key reads back as the same name).
     #[test]
     fn column_keys_read_back() {
         for col in ["todo", "to: do", "say \"hi\"", "a\\b", " pad", "it's", "#x", ""] {

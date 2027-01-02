@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The startup-cache measurement (`docs/design/0.14-index-startup.md` §3.6, §8):
-//! the codec, the deflate of each section, decode speed and the memory of
-//! each part, on the bench vault's notes (the other candidates were measured
-//! when the codec was chosen; their numbers are in the design note). Report only; run with
-//! `cargo test --release -p quire-index measure -- --ignored --nocapture`
-//! (`QUIRE_MEASURE_NOTES`, default 10,000).
 
 use std::io::{Read as _, Write as _};
 use std::time::Instant;
@@ -16,7 +10,6 @@ use crate::codec::{Reader, Writer, decode_record, encode_record};
 use crate::index::Index;
 use crate::record::NoteRecord;
 
-/// `quire-cli bench vault`'s note text (`apps/quire-cli/src/commands/bench.rs`, `synthetic`).
 fn synthetic(bytes: usize, seed: u64) -> String {
     use std::fmt::Write as _;
     let words = [
@@ -73,10 +66,8 @@ fn inflate(b: &[u8], n: usize) -> Vec<u8> {
     out
 }
 
-/// A record's content and BM25 terms as segment-local ids.
 type Ids = (Vec<(u32, u32)>, Vec<(u32, f32)>);
 
-/// One segment of up to 512 notes, as each candidate encodes section A.
 struct Seg {
     table: Vec<String>,
     a: Vec<u8>,
@@ -104,7 +95,6 @@ fn measure() {
     let recs: Vec<NoteRecord> = notes.iter().map(|(p, s)| NoteRecord::from_source(p.clone(), s)).collect();
     println!("parse (one thread): {:.0} ms", ms(t));
 
-    // Segments of 512 notes; each with its own sorted term table.
     let mut t_enc = 0.0f64;
     let mut segs = Vec::new();
     for (part, srcs) in recs.chunks(512).zip(notes.chunks(512)) {
@@ -170,8 +160,6 @@ fn measure() {
         ms(t)
     );
 
-    // The warm path with the hand codec: decode, intern each table once,
-    // insert, line starts; then the graph.
     drop(recs);
     let rss1 = rss_kb("VmRSS:");
     let t = Instant::now();
@@ -203,7 +191,6 @@ fn measure() {
     assert_eq!(cold.search("rope undo", 20), ix.search("rope undo", 20));
     drop(cold);
 
-    // Memory by part, from the index just built (bytes of the heap data).
     let src_b: usize = ix.paths().iter().filter_map(|p| ix.source(p)).map(str::len).sum();
     let plain_b: usize = ix.records().map(|r| r.plain.len()).sum();
     let terms_b: usize = ix.records().map(|r| r.terms.len() * 8).sum();
@@ -219,7 +206,6 @@ fn measure() {
         rss_kb("VmHWM:") / 1024
     );
 
-    // Projecting every passage with a model fitted once (no refit at start).
     let t = Instant::now();
     let chunks: Vec<crate::chunk::Chunk> = notes.iter().flat_map(|(p, s)| crate::chunk::chunk_note(p, s)).collect();
     let t_chunk = ms(t);
@@ -238,10 +224,6 @@ fn measure() {
     );
 }
 
-/// Start-up time and peak memory of `IndexService` on a bench vault on disk,
-/// one mode per process (peak RSS is per process): `QUIRE_MEASURE_DIR`,
-/// `QUIRE_MEASURE_MODE` = `write` (make the vault), `cold` (`load`, no
-/// cache), `cached` (`load_cached`; run twice: the first writes the cache).
 #[test]
 #[ignore = "a measurement on a vault on disk; see the doc comment"]
 fn measure_start() {

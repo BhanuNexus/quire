@@ -1,25 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Edges derived from naming schemes (0.13), as the Breadcrumbs plugin
-//! makes them: tag notes, folder notes, list notes and Dendron-style names.
-//!
-//! They are built in the same pass as the written typed links
-//! (`LinkGraph::build`), from data the records already hold (tags, paths,
-//! front matter, and the source text of the few notes that are list notes).
-//! A vault with none of these notes does one cheap range lookup per note.
-//!
-//! The front-matter keys are Breadcrumbs v4's, case as written:
-//!
-//! | Key | Meaning |
-//! |---|---|
-//! | `BC-tag-note-tag` | the tag (`#` optional); the note gets an edge to every note tagged with it or a nested tag |
-//! | `BC-tag-note-field` | the edge field (default: the first `down` name) |
-//! | `BC-tag-note-exact` | `true`: only notes with exactly that tag |
-//! | `BC-folder-note-field` | makes the note a folder note: an edge to the other notes of its folder |
-//! | `BC-folder-note-recurse` | `true`: and every folder below |
-//! | `BC-list-note-field` | makes the note a list note: an edge to each link in its lists |
-//! | `BC-list-note-exclude-index` | `true`: no edges from the note to its top-level items |
-//! | `BC-list-note-neighbour-field` | an edge between consecutive items of one list |
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -40,7 +20,6 @@ fn text<'a>(rec: &'a NoteRecord, key: &str) -> Option<&'a str> {
     rec.properties.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Whether the note has any `BC-…` key. `BTreeMap` order makes this one range lookup.
 fn has_bc_keys(rec: &NoteRecord) -> bool {
     rec.properties
         .range::<str, _>((std::ops::Bound::Included("BC-"), std::ops::Bound::Unbounded))
@@ -48,7 +27,6 @@ fn has_bc_keys(rec: &NoteRecord) -> bool {
         .is_some_and(|(k, _)| k.starts_with("BC-"))
 }
 
-/// Every derived edge of the vault, in a fixed order.
 pub(crate) fn derive<'a>(
     records: impl Iterator<Item = &'a NoteRecord> + Clone,
     source: &dyn Fn(&NotePath) -> Option<&'a str>,
@@ -61,13 +39,11 @@ pub(crate) fn derive<'a>(
     let mut tag_index: Option<BTreeMap<String, Vec<&NoteRecord>>> = None;
     let mut folder_index: Option<BTreeMap<&str, Vec<&NoteRecord>>> = None;
     for rec in &notes {
-        // Tag notes.
         if let Some(tag) = text(rec, "BC-tag-note-tag") {
             let tag = tag.trim_start_matches('#').to_lowercase();
             let field = text(rec, "BC-tag-note-field").map_or_else(|| default_field.clone(), normalize_key);
             let exact = flag(rec, "BC-tag-note-exact");
             let by_tag = tag_index.get_or_insert_with(|| {
-                // Each tag and its parents (`a/b` is under `a`) to the notes that have it.
                 let mut m: BTreeMap<String, Vec<&NoteRecord>> = BTreeMap::new();
                 for r in records.clone() {
                     for t in &r.tags {
@@ -92,7 +68,6 @@ pub(crate) fn derive<'a>(
                 out.push((rec.path.clone(), field.clone(), r.path.clone(), rec.path.clone()));
             }
         }
-        // Folder notes.
         if let Some(field) = text(rec, "BC-folder-note-field") {
             let field = normalize_key(field);
             let recurse = flag(rec, "BC-folder-note-recurse");
@@ -118,7 +93,6 @@ pub(crate) fn derive<'a>(
                 }
             }
         }
-        // List notes.
         if let Some(field) = text(rec, "BC-list-note-field")
             && let Some(src) = source(&rec.path)
         {
@@ -126,7 +100,6 @@ pub(crate) fn derive<'a>(
             list_edges(rec, src, &normalize_key(field), neighbour.as_deref(), flag(rec, "BC-list-note-exclude-index"), resolver, &mut out);
         }
     }
-    // Dendron names: `a.b.c` is under `a.b`.
     let d = &cfg.dendron;
     if d.enabled && !d.delimiter.is_empty() {
         let field = normalize_key(&d.field);
@@ -152,7 +125,6 @@ pub(crate) fn derive<'a>(
     out
 }
 
-/// The wikilink target of the first `[[…]]` in `line`, and the text before it.
 fn first_wikilink(line: &str) -> Option<(&str, &str)> {
     let open = line.find("[[")?;
     let rest = &line[open + 2..];
@@ -162,7 +134,6 @@ fn first_wikilink(line: &str) -> Option<(&str, &str)> {
     (!target.is_empty()).then_some((&line[..open], target))
 }
 
-/// `- `, `* `, `+ ` or `1. ` at the start of a (trimmed) line; the rest.
 fn list_item(trimmed: &str) -> Option<&str> {
     let t = trimmed.strip_prefix(['-', '*', '+']).or_else(|| {
         let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
@@ -171,19 +142,16 @@ fn list_item(trimmed: &str) -> Option<&str> {
     t.strip_prefix(' ').or_else(|| t.strip_prefix('\t'))
 }
 
-/// The field named before a link (`child [[B]]`, `child:: [[B]]`), if it is one word.
 fn field_prefix(before: &str) -> Option<String> {
     let w = before.trim().trim_end_matches(':').trim();
     (!w.is_empty() && !w.contains(char::is_whitespace) && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')))
         .then(|| normalize_key(w))
 }
 
-/// Where the body starts (after the front matter).
 fn body_start(src: &str) -> usize {
     quire_markdown::frontmatter::fences(src).map_or(0, |f| f.body_start())
 }
 
-/// Most list items read from one note (a runaway list stops here).
 const LIST_CAP: usize = 5000;
 
 fn list_edges(
@@ -195,7 +163,6 @@ fn list_edges(
     resolver: &Resolver,
     out: &mut Vec<Edge>,
 ) {
-    // Open items by indent: (indent, note, field of its own edge); and the last note seen per indent, for neighbours.
     let mut stack: Vec<(usize, NotePath)> = Vec::new();
     let mut last_at: HashMap<usize, NotePath> = HashMap::new();
     let mut fence: Option<char> = None;
@@ -214,7 +181,6 @@ fn list_edges(
             if trimmed.is_empty() {
                 continue;
             }
-            // Text that isn't a list item ends the lists above it.
             stack.clear();
             last_at.clear();
             continue;

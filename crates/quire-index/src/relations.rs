@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Typed links and the hierarchy they make (0.12).
-//!
-//! A link inside a field (`up:: [[X]]`, `up: "[[X]]"`, see
-//! `quire_markdown::fields`) is a typed edge. The vault's `[links]`
-//! section in `.quire/shared/vault.toml` says which field names are
-//! hierarchy edges ([`LinkConfig`]); every other field is a free-form type
-//! (`supports`, `contradicts`, `source`). Hierarchy edges imply their
-//! reverse unless `implied = false`: A `up` B gives B `down` A.
-//!
-//! The edges are built with the backlinks, in the same pass over the same
-//! records (`LinkGraph::build`), so they cost no extra walk of the vault.
-//! Every query here is bounded: walks keep a visited set, so cycles end,
-//! and stop after a fixed number of steps.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -20,7 +7,6 @@ use quire_markdown::fields::normalize_key;
 use quire_vault::NotePath;
 use serde::{Deserialize, Serialize};
 
-/// What a hierarchy field means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Hier {
     Up,
@@ -33,7 +19,6 @@ pub enum Hier {
 impl Hier {
     pub const ALL: [Self; 5] = [Self::Up, Self::Down, Self::Same, Self::Next, Self::Prev];
 
-    /// The edge the other note gets: `up` ↔ `down`, `next` ↔ `prev`, `same` ↔ `same`.
     #[must_use]
     pub const fn reverse(self) -> Self {
         match self {
@@ -45,7 +30,6 @@ impl Hier {
         }
     }
 
-    /// The group heading for notes related this way ("Parents").
     pub const fn label(self) -> &'static str {
         match self {
             Self::Up => "Parents",
@@ -56,7 +40,6 @@ impl Hier {
         }
     }
 
-    /// The name in `[links]` and in tool arguments (`up`).
     pub const fn key(self) -> &'static str {
         match self {
             Self::Up => "up",
@@ -68,11 +51,9 @@ impl Hier {
     }
 }
 
-/// When the breadcrumbs trail shows above a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrailMode {
-    /// Only when some note in the vault has a hierarchy field.
     #[default]
     Auto,
     On,
@@ -83,29 +64,6 @@ fn names(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// The `[links]` section of `.quire/shared/vault.toml`.
-///
-/// ```toml
-/// [links]
-/// up = ["up", "parent"]
-/// down = ["down", "child"]
-/// same = ["same", "sibling"]
-/// next = ["next"]
-/// prev = ["prev"]
-/// implied = true      # A up B gives B down A
-/// trail = "auto"      # auto | on | off
-///
-/// [links.types.supports]   # 0.13: a free-form type's colour in the graph
-/// color = "#2e7d32"
-///
-/// [links.dendron]          # 0.13: `a.b.c` is a child of `a.b`
-/// enabled = true
-/// field = "up"
-/// delimiter = "."
-/// ```
-///
-/// Keys this version doesn't know are kept in `other`, so saving the
-/// section from Settings never drops them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LinkConfig {
@@ -116,28 +74,23 @@ pub struct LinkConfig {
     pub prev: Vec<String>,
     pub implied: bool,
     pub trail: TrailMode,
-    /// Free-form types with a style, by name as written (`supports`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub types: BTreeMap<String, TypeStyle>,
-    /// Dotted note names as a hierarchy (Breadcrumbs' Dendron notes).
     #[serde(skip_serializing_if = "Dendron::is_default")]
     pub dendron: Dendron,
     #[serde(flatten)]
     pub other: toml::Table,
 }
 
-/// How a free-form type is drawn.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TypeStyle {
-    /// `#rrggbb`, the type's colour in the graph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(flatten)]
     pub other: toml::Table,
 }
 
-/// `#rrggbb` (or `#rgb`) as bytes.
 #[must_use]
 pub fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
     let h = s.trim().strip_prefix('#')?;
@@ -152,12 +105,10 @@ pub fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
     }
 }
 
-/// Dendron-style names: `a.b.c` is a child of `a.b` (0.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dendron {
     pub enabled: bool,
-    /// The field the child has for its parent (`up`).
     pub field: String,
     pub delimiter: String,
 }
@@ -191,11 +142,9 @@ impl Default for LinkConfig {
     }
 }
 
-/// Where the settings live in `vault.toml`.
 pub const SECTION: &str = "links";
 
 impl LinkConfig {
-    /// The vault's settings (defaults when the section is missing or wrong).
     pub fn load(vault: &quire_vault::Vault) -> Self {
         quire_vault::VaultPrefs::load(vault).section(SECTION)
     }
@@ -210,20 +159,14 @@ impl LinkConfig {
         }
     }
 
-    /// What a (normalized) field name means, if it is a hierarchy field.
     pub fn kind(&self, field: &str) -> Option<Hier> {
         Hier::ALL.into_iter().find(|h| self.fields(*h).iter().any(|f| normalize_key(f) == field))
     }
 
-    /// The name written for a new `h` edge, and shown for implied ones.
     pub fn field_for(&self, h: Hier) -> String {
         self.fields(h).first().map_or_else(|| h.key().to_string(), |f| normalize_key(f))
     }
 
-    /// Write the settings into `prefs`' `[links]` section (the caller saves
-    /// the file). A key that is still at its default and isn't in the file
-    /// is not added, so saving from Settings doesn't fill a hand-written
-    /// section with defaults; every other byte of the file stays.
     pub fn store(&self, prefs: &mut quire_vault::VaultPrefs) -> Result<(), quire_vault::PrefsError> {
         if prefs.try_section::<Self>(SECTION).ok().flatten().as_ref() == Some(self) {
             return Ok(());
@@ -242,7 +185,6 @@ impl LinkConfig {
         prefs.set_section(SECTION, &t)
     }
 
-    /// The graph colour set for a type (`field` is normalized), if valid.
     pub fn color_of(&self, field: &str) -> Option<[u8; 3]> {
         self.types.iter().find(|(k, _)| normalize_key(k) == field).and_then(|(_, t)| t.color.as_deref()).and_then(parse_hex_color)
     }
@@ -258,60 +200,35 @@ impl LinkConfig {
     }
 }
 
-/// One typed edge from a note.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Relation {
-    /// The field the link is in (`parent`, `supports`); for an implied
-    /// edge, the first name configured for its kind (`down`).
     pub field: String,
-    /// Its meaning when it is a hierarchy field.
     pub hier: Option<Hier>,
-    /// The other note.
     pub to: NotePath,
-    /// Implied by the other note's edge (A `up` B gives B this `down` A).
     pub implied: bool,
-    /// Made from a naming scheme or a list (tag, folder, list, Dendron
-    /// notes), not from a link written in the note.
     pub derived: bool,
-    /// For a derived edge, and an edge implied by one: the note whose
-    /// properties or list made it (the tag, folder or list note). The
-    /// edge's own words (its field name, the order it records) belong to that
-    /// note, so a reader who can't see it must not see the edge.
     pub origin: Option<NotePath>,
 }
 
 impl Relation {
-    /// Whether a reader who sees only the notes `keep` accepts may see this
-    /// edge: the other note and, for a derived edge, the note that made it.
     pub fn visible(&self, keep: &dyn Fn(&NotePath) -> bool) -> bool {
         keep(&self.to) && self.origin.as_ref().is_none_or(keep)
     }
 }
 
-/// A derived edge: `(from, field, to, origin)`.
 pub(crate) type DerivedEdge = (NotePath, String, NotePath, NotePath);
 
-/// The typed edges of a vault. Built by `LinkGraph::build`.
 #[derive(Debug, Default, Clone)]
 pub struct Relations {
-    /// Each note's typed edges: its own, then the implied ones.
     out: HashMap<NotePath, Vec<Relation>>,
-    /// Typed links into each note, as written in the note they come from
-    /// (`to` is that note).
     into: HashMap<NotePath, Vec<Relation>>,
-    /// How many links each field name holds, for suggestions and filters.
     fields: HashMap<String, usize>,
-    /// Some note has a hierarchy field.
     has_hierarchy: bool,
 }
 
-/// Most steps a walk takes (each step looks at one note's edges).
 const WALK_CAP: usize = 5000;
 
 impl Relations {
-    /// Edges from `(from, field, to)` triples of resolved typed links, and
-    /// `derived` ones made from naming schemes (written edges win when both
-    /// make the same edge).
     pub(crate) fn build(edges: Vec<(NotePath, String, NotePath)>, derived: Vec<DerivedEdge>, cfg: &LinkConfig) -> Self {
         let table = cfg.table();
         let mut r = Self::default();
@@ -342,7 +259,6 @@ impl Relations {
         for (from, h, to, origin) in implied {
             let field = cfg.field_for(h);
             let list = r.out.entry(from.clone()).or_default();
-            // Written both ways already: one edge.
             if list.iter().any(|e| e.hier == Some(h) && e.to == to) || !seen.insert((from, field.clone(), to.clone(), true)) {
                 continue;
             }
@@ -352,29 +268,23 @@ impl Relations {
     }
 
     fn sorted_out(&self) -> Vec<(&NotePath, &Vec<Relation>)> {
-        // Notes in path order, each note's links in the order written: the same edges give the same result.
         let mut notes: Vec<(&NotePath, &Vec<Relation>)> = self.out.iter().collect();
         notes.sort_by(|a, b| a.0.cmp(b.0));
         notes
     }
 
-    /// The typed links as written (not implied or derived edges): `(from, field, to)`.
     pub fn written(&self) -> impl Iterator<Item = (&NotePath, &str, &NotePath)> {
         self.sorted_out()
             .into_iter()
             .flat_map(|(from, list)| list.iter().filter(|e| !e.implied && !e.derived).map(move |e| (from, e.field.as_str(), &e.to)))
     }
 
-    /// The edges derived from tag, folder, list and Dendron notes.
     pub fn derived(&self) -> impl Iterator<Item = (&NotePath, &str, &NotePath, &NotePath)> {
         self.sorted_out().into_iter().flat_map(|(from, list)| {
             list.iter().filter(|e| e.derived).filter_map(move |e| Some((from, e.field.as_str(), &e.to, e.origin.as_ref()?)))
         })
     }
 
-    /// The edges of several indexes read as one: what each wrote, and
-    /// `cross`, the typed links between them. Implied edges are worked out
-    /// again, so a link written on one side shows on the other.
     pub fn merged(parts: &[&Self], cross: Vec<(NotePath, String, NotePath)>, cfg: &LinkConfig) -> Self {
         let mut edges: Vec<(NotePath, String, NotePath)> =
             parts.iter().flat_map(|r| r.written().map(|(f, field, t)| (f.clone(), field.to_string(), t.clone()))).collect();
@@ -384,17 +294,14 @@ impl Relations {
         Self::build(edges, derived, cfg)
     }
 
-    /// Every typed edge from `p`, its own first.
     pub fn of(&self, p: &NotePath) -> &[Relation] {
         self.out.get(p).map_or(&[], Vec::as_slice)
     }
 
-    /// Typed links other notes make to `p` (`to` is the other note).
     pub fn incoming(&self, p: &NotePath) -> &[Relation] {
         self.into.get(p).map_or(&[], Vec::as_slice)
     }
 
-    /// Notes `p` relates to as `h` (its own edges and implied ones), each once.
     pub fn related(&self, p: &NotePath, h: Hier) -> Vec<&NotePath> {
         let mut v: Vec<&NotePath> = Vec::new();
         for e in self.of(p).iter().filter(|e| e.hier == Some(h)) {
@@ -405,7 +312,6 @@ impl Relations {
         v
     }
 
-    /// [`Self::related`] for a reader who sees only the notes `keep` accepts.
     pub fn related_where(&self, p: &NotePath, h: Hier, keep: &dyn Fn(&NotePath) -> bool) -> Vec<&NotePath> {
         let mut v: Vec<&NotePath> = Vec::new();
         for e in self.of(p).iter().filter(|e| e.hier == Some(h) && e.visible(keep)) {
@@ -424,20 +330,16 @@ impl Relations {
         self.related(p, Hier::Down)
     }
 
-    /// Field names that hold links, with how many links each holds, most used first.
     pub fn fields(&self) -> Vec<(&str, usize)> {
         let mut v: Vec<(&str, usize)> = self.fields.iter().map(|(k, n)| (k.as_str(), *n)).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         v
     }
 
-    /// Whether any note has a hierarchy field (the trail's `auto` mode).
     pub const fn has_hierarchy(&self) -> bool {
         self.has_hierarchy
     }
 
-    /// Notes reached from `start` along `h` edges, breadth first, up to
-    /// `depth` steps, with their distance. Ends at cycles; `start` isn't listed.
     pub fn walk(&self, start: &NotePath, h: Hier, depth: usize) -> Vec<(NotePath, usize)> {
         let mut seen: HashSet<&NotePath> = HashSet::from([start]);
         let mut out = Vec::new();
@@ -458,8 +360,6 @@ impl Relations {
         out
     }
 
-    /// Siblings of `p`: its `same` edges, then the other children of its
-    /// parents, each once, in that order.
     pub fn siblings(&self, p: &NotePath) -> Vec<NotePath> {
         let mut v: Vec<NotePath> = self.related(p, Hier::Same).into_iter().cloned().collect();
         for parent in self.parents(p) {
@@ -474,21 +374,13 @@ impl Relations {
         v
     }
 
-    /// Paths from a top note down to `p` along parents (`[root, …, p]`),
-    /// shortest first, at most `max_paths` of them and `max_depth` long. A
-    /// note on a cycle ends its path there; a note with no parents gives
-    /// no path.
     pub fn trails(&self, p: &NotePath, max_paths: usize, max_depth: usize) -> Vec<Vec<NotePath>> {
         self.trails_where(p, max_paths, max_depth, &|_| true)
     }
 
-    /// [`Self::trails`] through the notes `keep` accepts only: a path never
-    /// passes through, or names, a note `keep` refuses (a note hidden from
-    /// the reader), so a trail stops below it.
     pub fn trails_where(&self, p: &NotePath, max_paths: usize, max_depth: usize, keep: &dyn Fn(&NotePath) -> bool) -> Vec<Vec<NotePath>> {
         let mut out: Vec<Vec<NotePath>> = Vec::new();
         let mut steps = 0;
-        // Depth first from `p` up; `path` is p, parent, grandparent…
         let mut stack: Vec<Vec<&NotePath>> = vec![vec![p]];
         while let Some(path) = stack.pop() {
             steps += 1;
@@ -515,9 +407,6 @@ impl Relations {
         out
     }
 
-    /// The note after (or before) `p` among its siblings: its `next`
-    /// (`prev`) edge if it has one, else the next sibling under its first
-    /// parent, by name.
     pub fn step(&self, p: &NotePath, forward: bool) -> Option<NotePath> {
         let h = if forward { Hier::Next } else { Hier::Prev };
         if let Some(n) = self.related(p, h).first() {
@@ -641,10 +530,8 @@ x = 1
         let mut prefs = quire_vault::VaultPrefs::parse(HAND).unwrap();
         let cfg: LinkConfig = prefs.section(SECTION);
         assert_eq!(cfg.color_of("supports"), Some([0x2e, 0x7d, 0x32]));
-        // Saving what was read changes nothing.
         cfg.store(&mut prefs).unwrap();
         assert_eq!(prefs.to_text(), HAND);
-        // A change touches only its own line.
         let mut edited = cfg.clone();
         edited.implied = false;
         edited.down = vec!["child".into(), "kid".into()];
@@ -680,7 +567,6 @@ x = 1
         assert_eq!(parse_hex_color("#é12345"), None);
     }
 
-    /// Hand-written files in the shapes people use: only what changed changes.
     #[test]
     fn settings_keep_comments_in_arrays_inline_tables_quotes_and_crlf() {
         let cases = [
@@ -705,7 +591,6 @@ x = 1
             };
             assert_eq!(p.to_text(), want, "only `implied` changes");
         }
-        // The same hand-written array with odd spacing and no change at all.
         let t = "format = 1\n[links]\n# hand\nup = [ 'up' , 'parent' ]\nimplied = true\n";
         let mut p = quire_vault::VaultPrefs::parse(t).unwrap();
         LinkConfig::default().store(&mut p).unwrap();
