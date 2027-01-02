@@ -71,7 +71,8 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
   over the design budget (12 runs, November 2026), the 10,000 column is that median. A `sync once` is 380 ms, not the design's 150, as it
   includes starting the process, opening the state and asking the server.
 - A row whose slowest run comes near its limit reports instead of failing: the first sync (one sample a run; 4,170 to 7,294 ms) and
-  cold keyword search (slowest 2,605 ms). Most other index rows miss their design budgets on the `real` vault and report.
+  cold keyword search (slowest 2,605 ms). Warm keyword search, writing the cache and its size fail since January 2027: CI's slowest
+  of five runs was 394 ms, 666 ms and 38.4 MB, well inside. Cold-start memory is over its budget and reports.
 - The sync rows use the 18-word vault (`words`) they were set on. Files are made an hour old, as one written within 2 s of a
   scan is hashed again by the next. The migration row needs a CLI built with `bench-hooks`.
 - `REAPER` measures in a process of its own, as the proxy's threads also read and write. It reads its own `/proc/self/io`, to which
