@@ -308,15 +308,12 @@ impl Session {
         }
         let held = HeldDeletes::load(&self.root);
         let synced = self.sync_notes(held.as_ref());
-        let mut saved = self.save_notes_state();
+        let settings_noted = if self.store.settings == self.cfg.shared_state { Ok(()) } else { self.note_that_settings_are_shared() };
+        let saved = self.save_notes_state().and(settings_noted);
         if synced.is_ok() {
             self.store.remember_unselected();
         }
         let held_list_unsaved = self.keep_held_deletes(&synced, held.as_ref()).err();
-        if self.store.settings != self.cfg.shared_state {
-            let noted = self.note_that_settings_are_shared();
-            saved = saved.and(noted);
-        }
         if synced.is_ok() && self.store.settings.is_on() {
             import_review(&self.agent);
         }

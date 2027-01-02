@@ -178,13 +178,13 @@ fn relay(client: TcpStream, upstream: &str, kind: Proxy, lost: &AtomicBool) {
         Proxy::Answers413ToBatchesOver(limit) => batch && len > limit,
         _ => false,
     };
+    let mut body = vec![0u8; len];
+    if reader.read_exact(&mut body).is_err() {
+        return;
+    }
     if too_large {
         #[expect(clippy::let_underscore_must_use, reason = "the client may have gone already")]
         let _ = client.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        return;
-    }
-    let mut body = vec![0u8; len];
-    if reader.read_exact(&mut body).is_err() {
         return;
     }
     let mut up = TcpStream::connect(upstream).unwrap();
