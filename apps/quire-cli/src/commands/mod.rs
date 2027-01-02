@@ -28,7 +28,7 @@ mod tasks;
 pub(crate) use clipper::answer_browser;
 use std::time::Instant;
 
-use quire_app::index::{CacheWrites, Index, IndexService};
+use quire_app::index::{CacheWrites, Index, IndexService, NameMatch};
 use quire_app::vault::{NotePath, Vault};
 
 pub(crate) struct CliCommand {
@@ -269,7 +269,7 @@ pub(crate) fn load_with(vault: &str, cache: StartupCache) -> Result<(Vault, Inde
 
 pub(crate) fn find_note(ix: &Index, name: &str) -> Result<NotePath, String> {
     ix.resolve(name, None)
-        .or_else(|| ix.quick_open(name, 1).into_iter().find(|h| h.score > 0).map(|h| h.path))
+        .or_else(|| ix.quick_open(name, 1).into_iter().find(|h| h.name_match == NameMatch::AsTyped).map(|h| h.path))
         .ok_or_else(|| format!("no note matches “{name}”"))
 }
 

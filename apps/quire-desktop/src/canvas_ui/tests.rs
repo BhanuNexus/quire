@@ -56,6 +56,15 @@ fn edits_save_in_canonical_form_and_keep_unknown_keys() {
 }
 
 #[test]
+fn enter_adds_the_note_typed_and_never_one_that_is_only_near() {
+    let mut ws = Workspace::new(quire_app::Settings::default());
+    ws.attach_vault(Vault::in_memory(&[("Break.md", "")]));
+    ws.index().flush();
+    assert_eq!(menus::note_added_by_enter(&ws, "brea"), Some(NotePath::new("Break.md")));
+    assert_eq!(menus::note_added_by_enter(&ws, "bread"), None);
+}
+
+#[test]
 fn the_pointer_is_a_hand_over_a_link_in_a_card_and_only_there() {
     let mut ws = Workspace::new(quire_app::Settings::default());
     ws.attach_vault(Vault::in_memory(&[]));

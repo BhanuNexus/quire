@@ -9,10 +9,18 @@ use crate::plan::{edits_allowed, within_edits};
 use crate::record::NoteRecord;
 use crate::tokenize::{fold_into, fold_str, is_stopword};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameMatch {
+    NothingTyped,
+    AsTyped,
+    NearSpelling,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickOpenHit {
     pub path: NotePath,
     pub title: String,
+    pub name_match: NameMatch,
     pub score: u32,
     pub indices: Vec<u32>,
 }
@@ -30,7 +38,13 @@ pub(crate) fn quick_open<'a>(records: impl Iterator<Item = &'a NoteRecord>, quer
     let mut hits: Vec<QuickOpenHit> = Vec::new();
     for rec in records {
         if query.trim().is_empty() {
-            hits.push(QuickOpenHit { path: rec.path.clone(), title: rec.title.clone(), score: 0, indices: vec![] });
+            hits.push(QuickOpenHit {
+                path: rec.path.clone(),
+                title: rec.title.clone(),
+                name_match: NameMatch::NothingTyped,
+                score: 0,
+                indices: vec![],
+            });
             continue;
         }
         let mut indices = Vec::new();
@@ -54,7 +68,7 @@ pub(crate) fn quick_open<'a>(records: impl Iterator<Item = &'a NoteRecord>, quer
         if let Some(score) = path_score.into_iter().chain(name_score).max() {
             indices.sort_unstable();
             indices.dedup();
-            hits.push(QuickOpenHit { path: rec.path.clone(), title: rec.title.clone(), score, indices });
+            hits.push(QuickOpenHit { path: rec.path.clone(), title: rec.title.clone(), name_match: NameMatch::AsTyped, score, indices });
         }
     }
     hits.sort_by(|a, b| {
@@ -122,7 +136,13 @@ pub(crate) fn misspelled<'a>(records: impl Iterator<Item = &'a NoteRecord>, quer
         }
     }
     near.sort_by_key(|(edits, rec)| (*edits, rec.path.as_str().len(), &rec.path));
-    let hit = |rec: &NoteRecord| QuickOpenHit { path: rec.path.clone(), title: rec.title.clone(), score: 0, indices: Vec::new() };
+    let hit = |rec: &NoteRecord| QuickOpenHit {
+        path: rec.path.clone(),
+        title: rec.title.clone(),
+        name_match: NameMatch::NearSpelling,
+        score: 0,
+        indices: Vec::new(),
+    };
     near.into_iter().take(limit).map(|(_, rec)| hit(rec)).collect()
 }
 

@@ -34,7 +34,7 @@ mod words;
 pub use actor::{CacheWrites, EmbedderSetup, IndexMsg, IndexService, IndexStatus, LoadReport, Scoped, vault_folder};
 pub use attach::{AttachmentKind, AttachmentText, TextSource};
 pub use fulltext::{DocId, FullText, Query, SearchHit};
-pub use fuzzy::QuickOpenHit;
+pub use fuzzy::{NameMatch, QuickOpenHit};
 pub use graph::{Backlink, Direction, LinkGraph};
 pub use hybrid::HybridHit;
 pub use index::Index;

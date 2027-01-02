@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Key, Modifiers, Pos2, RichText};
+use quire_app::index::NameMatch;
 use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 use quire_app::{COMMANDS, Command, Workspace};
@@ -153,10 +154,10 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
                     action: Action::Open(p.clone()),
                 })
                 .collect();
-            v.extend(hits.into_iter().filter(|h| !recent.contains(&h.path)).map(|h| {
+            let found = hits.into_iter().filter(|h| !recent.contains(&h.path)).map(|h| {
                 let shown = label(&h.path);
                 let other = if titled { h.path.stem().to_string() } else { h.title.clone() };
-                Item {
+                let item = Item {
                     detail: match (other == shown || other.trim().is_empty(), h.path.folder()) {
                         (true, f) => f.to_string(),
                         (false, "") => other,
@@ -164,13 +165,15 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
                     },
                     label: shown,
                     action: Action::Open(h.path),
-                }
-            }));
-            v.extend(crate::lock_ui::quick_open(ws, query).into_iter().map(|(label, detail, p)| Item {
-                label,
-                detail,
-                action: Action::Open(p),
-            }));
+                };
+                (h.name_match, item)
+            });
+            let found_in_unlocked_folders = crate::lock_ui::quick_open(ws, query)
+                .into_iter()
+                .map(|(label, h)| (h.name_match, Item { label, detail: h.path.folder().to_string(), action: Action::Open(h.path) }));
+            let (near_spellings, as_typed): (Vec<_>, Vec<_>) =
+                found.chain(found_in_unlocked_folders).partition(|(name_match, _)| *name_match == NameMatch::NearSpelling);
+            v.extend(as_typed.into_iter().map(|(_, item)| item));
             let q = query.trim();
             if !q.is_empty() {
                 let mut files: Vec<(i32, NotePath)> = ws
@@ -190,6 +193,7 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
             if !q.is_empty() && !v.iter().any(|i| i.label.eq_ignore_ascii_case(q)) {
                 v.push(Item { label: format!("Create “{q}”"), detail: "new note".into(), action: Action::Create(q.to_string()) });
             }
+            v.extend(near_spellings.into_iter().map(|(_, item)| item));
             v
         }
         Mode::Templates => ws
@@ -806,6 +810,16 @@ mod tests {
         let labels: Vec<String> = items(&ws, Mode::Notes, "", false).into_iter().map(|i| i.label).collect();
         assert_eq!(labels[0], "B", "recent first");
         assert_eq!(labels.len(), 3, "then every other note");
+    }
+
+    #[test]
+    fn creating_a_note_comes_before_names_that_are_only_near() {
+        let mut ws = Workspace::new(quire_app::Settings::default());
+        ws.attach_vault(quire_app::vault::Vault::in_memory(&[("Break.md", ""), ("Garden.md", "")]));
+        ws.index().flush();
+        let labels = |query: &str| items(&ws, Mode::Notes, query, false).into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels("Bread"), ["Create “Bread”", "Break"]);
+        assert_eq!(labels("Garde"), ["Garden", "Create “Garde”"]);
     }
 
     #[test]
