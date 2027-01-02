@@ -941,12 +941,43 @@ fn sync_is_not_stopped_or_set_up_over_a_record_it_cant_remove() {
     a.open_vault(&va).unwrap();
     a.start_sync();
     block(&va, "state-partial.json");
-    assert!(a.stop_sync().unwrap_err().contains("still syncs on this device"));
-    assert!(a.sync.config.is_some() && SyncConfig::load(&va).is_some());
-    std::fs::remove_dir_all(&blocked).unwrap();
-    a.stop_sync().unwrap();
+    assert!(a.stop_sync().unwrap_err().starts_with("Sync is off on this device"));
     assert!(a.sync.config.is_none() && SyncConfig::load(&va).is_none());
     assert!(secrets::store().get(&key_name(&cfg.space)).is_none());
+    assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
+    std::fs::remove_dir_all(&blocked).unwrap();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+}
+
+#[test]
+fn notes_deleted_before_a_failed_stop_or_join_stay_deleted() {
+    let (_dir, va, _, target) = setup_dirs();
+    for name in ["Plan.md", "Old.md", "Older.md"] {
+        std::fs::write(va.join(name), name).unwrap();
+    }
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_once_at(&va).unwrap();
+    let space = SyncConfig::load(&va).unwrap().space;
+    let (config, aside) = (sync_dir(&va).join("config.json"), sync_dir(&va).join("aside.json"));
+    let stop = || sync_stop_at(&va);
+    let join = || sync_join_at(&va, &target, &space, "correct horse battery", "laptop", &Selection::default());
+    let fails_and_keeps_deleted = |attempt: &dyn Fn() -> Result<(), String>, deleted: &str| {
+        std::fs::remove_file(va.join(deleted)).unwrap();
+        std::fs::rename(&config, &aside).unwrap();
+        block(&va, "config.json");
+        assert!(attempt().is_err());
+        std::fs::remove_dir_all(&config).unwrap();
+        std::fs::rename(&aside, &config).unwrap();
+        sync_once_at(&va).unwrap();
+        assert!(!va.join(deleted).exists(), "{deleted}");
+    };
+    fails_and_keeps_deleted(&stop, "Old.md");
+    fails_and_keeps_deleted(&join, "Older.md");
+
+    let blocked = block(&va, "state-partial.json");
+    assert!(join().unwrap_err().starts_with("Sync is off on this device"));
+    assert!(SyncConfig::load(&va).is_none());
+    std::fs::remove_dir_all(&blocked).unwrap();
 }
 
 /// A vault synced by Quire 0.13 (its `state.json`) moves to the 0.14

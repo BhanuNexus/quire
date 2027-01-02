@@ -275,6 +275,7 @@ pub fn sync_join_at(
     };
     let keys = harden::join_keys(wrapped.as_ref(), &records, secret)?;
     let key = keys.current_raw().ok_or("no key")?.clone();
+    turn_sync_off(root)?;
     remove_records(root)?;
     store_sync_secrets(&cfg, target, &key)?;
     harden::store_keys(&cfg.space, &keys)?;
@@ -304,8 +305,11 @@ pub fn sync_set_remote_secret_at(root: &Path, secret: &RemoteSecret) -> Result<S
 /// other devices sync with. An error says whether sync is still on.
 pub fn sync_stop_at(root: &Path) -> Result<(), String> {
     let cfg = SyncConfig::load(root);
-    remove_sync_files(root).map_err(|e| format!("{e}. This vault still syncs on this device."))?;
-    cfg.map_or(Ok(()), |cfg| forget_sync_secrets(&cfg))
+    turn_sync_off(root).map_err(|e| format!("{e}. This vault still syncs on this device."))?;
+    let records_removed = remove_sync_files(root);
+    let secrets_forgotten = cfg.map_or(Ok(()), |cfg| forget_sync_secrets(&cfg));
+    let problems: Vec<String> = [records_removed, secrets_forgotten].into_iter().filter_map(Result::err).collect();
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
 }
 
 fn forget_sync_secrets(cfg: &SyncConfig) -> Result<(), String> {
@@ -321,15 +325,22 @@ fn remove_sync_secrets(space: &SpaceId) -> Result<(), String> {
     store.delete(&key_name(space))
 }
 
+fn turn_sync_off(root: &Path) -> Result<(), String> {
+    let config = sync_dir(root).join("config.json");
+    journal::gone(&config, std::fs::remove_file(&config))
+}
+
 fn remove_records(root: &Path) -> Result<(), String> {
-    ["state.json", "state-partial.json", "state-shared.json"].iter().try_for_each(|name| journal::remove(root, name))
+    ["state.json", "state-partial.json", "state-shared.json"]
+        .iter()
+        .try_for_each(|name| journal::remove(root, name))
+        .map_err(|e| format!("Sync is off on this device, but its old record is still there: {e}"))
 }
 
 fn remove_sync_files(root: &Path) -> Result<(), String> {
     let dir = sync_dir(root);
+    turn_sync_off(root)?;
     remove_records(root)?;
-    let config = dir.join("config.json");
-    journal::gone(&config, std::fs::remove_file(&config))?;
     for f in ["last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"] {
         crate::dropped::leftover(std::fs::remove_file(dir.join(f)));
     }
