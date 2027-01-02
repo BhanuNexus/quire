@@ -110,7 +110,8 @@ importer wrote (its history snapshot's provenance); absent for the person's
 own edits. A receiving 0.9 device records it as the provenance of the
 incoming version (`via: "sync"`); 0.8 devices ignore the field. Since 0.15
 `actor` may hold `"trust": "untrusted"`, when that version is untrusted; the
-receiving device then marks it so. Absent says nothing about trust.
+receiving device then marks it so. Absent says nothing about trust. An untrusted
+version the person wrote or accepted is sent with `kind: "unknown"`.
 
 ## `space.json` in a sync folder
 

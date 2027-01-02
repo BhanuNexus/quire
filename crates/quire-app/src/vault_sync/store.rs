@@ -34,6 +34,14 @@ enum Lane {
     Shared,
 }
 
+#[derive(Debug)]
+struct Incoming {
+    path: String,
+    hash: quire_vault::ContentHash,
+    actor: quire_sync::ActorRef,
+    from: String,
+}
+
 /// The vault folder as the engine sees it: notes, and attachments (images,
 /// PDFs…) as base64.
 ///
@@ -73,9 +81,8 @@ pub struct VaultStore {
     /// Sync `.quire/shared/` too.
     pub(super) shared: bool,
     lane: Lane,
-    /// The revision being applied, when another device's agent wrote it:
-    /// its text's hash, who, and the device's name.
-    incoming: Option<(quire_vault::ContentHash, quire_sync::ActorRef, String)>,
+    /// The revision being applied, when another device's agent wrote it.
+    incoming: Option<Incoming>,
     /// Selective sync: the folders this device holds.
     selection: Selection,
     /// The files outside the selection after the last pass that finished:
@@ -92,6 +99,7 @@ pub struct VaultStore {
     /// Whether the vault keeps any version history (where an agent's
     /// provenance is), found out once a pass.
     has_history: std::cell::Cell<Option<bool>>,
+    agent: std::cell::OnceCell<quire_agent::AgentStore>,
 }
 
 pub(super) fn b64() -> base64::engine::GeneralPurpose {
@@ -129,6 +137,7 @@ impl VaultStore {
             folded: HashMap::new(),
             case_blind: std::cell::Cell::new(None),
             has_history: std::cell::Cell::new(None),
+            agent: std::cell::OnceCell::new(),
         }
     }
 
@@ -236,11 +245,23 @@ impl VaultStore {
         self
     }
 
+    fn agent(&self) -> &quire_agent::AgentStore {
+        let open =
+            || quire_agent::AgentStore::open(&self.vault, crate::device::this_device(), std::sync::Arc::new(quire_agent::SystemClock));
+        self.agent.get_or_init(open)
+    }
+
+    fn mark_received_untrusted(&self, writer: &quire_agent::Actor, path: &str, text: &str) {
+        let note = NotePath::new(path);
+        let before = self.vault.history(&note).first().and_then(|s| self.vault.read_snapshot(s).ok());
+        self.agent().received_untrusted(writer, &note, before.as_deref(), text);
+    }
+
     /// Record who wrote an incoming version as its history provenance.
     fn keep_provenance(&self, path: &str, text: &str) {
-        let Some((hash, actor, from)) = &self.incoming else { return };
-        if *hash != quire_vault::ContentHash::of(text) {
-            // Merged with local edits: no longer only theirs.
+        let Some(Incoming { path: sent_as, hash, actor, from }) = &self.incoming else { return };
+        let merged_with_local_edits = *hash != quire_vault::ContentHash::of(text);
+        if merged_with_local_edits && sent_as != path {
             return;
         }
         let kind = match actor.kind.as_str() {
@@ -256,11 +277,10 @@ impl VaultStore {
         let mut prov = quire_agent::Provenance::new(a, quire_agent::Op::Write, text, now);
         if actor.trust.as_deref() == Some(UNTRUSTED) {
             prov.trust = quire_agent::Trust::Untrusted;
-            let note = NotePath::new(path);
-            let before = self.vault.history(&note).first().and_then(|s| self.vault.read_snapshot(s).ok());
-            let agent =
-                quire_agent::AgentStore::open(&self.vault, crate::device::this_device(), std::sync::Arc::new(quire_agent::SystemClock));
-            agent.received_untrusted(&prov.actor, &note, before.as_deref(), text);
+            self.mark_received_untrusted(&prov.actor, path, text);
+        }
+        if merged_with_local_edits {
+            return;
         }
         crate::history_ops::keep_or_tell(&self.vault, &NotePath::new(path), text, now, Some(&prov.to_json()));
     }
@@ -583,15 +603,19 @@ impl LocalStore for VaultStore {
         if !any {
             return None;
         }
-        let snap = self.vault.history(&p).into_iter().next()?;
-        let prov = quire_agent::Provenance::from_json(&self.vault.read_provenance(&snap)?)?;
-        // Only when the file is still exactly what that actor wrote.
-        if prov.actor.is_human() || prov.hash != quire_vault::ContentHash::of(&self.current(path)?) {
-            return None;
-        }
-        let kind = serde_json::to_value(prov.actor.kind).ok()?.as_str()?.to_string();
-        let trust = (!prov.trust.is_trusted()).then(|| UNTRUSTED.to_string());
-        Some(quire_sync::ActorRef { id: prov.actor.id, label: prov.actor.label, kind, trust })
+        let text = self.current(path)?;
+        let newest = self.vault.history(&p).into_iter().next().and_then(|s| self.vault.read_provenance(&s));
+        let still_as_written = |w: &quire_agent::Provenance| w.hash == quire_vault::ContentHash::of(&text);
+        let written = newest.and_then(|json| quire_agent::Provenance::from_json(&json)).filter(still_as_written);
+        let says_untrusted = written.as_ref().is_some_and(|w| !w.trust.is_trusted());
+        let untrusted = self.agent().logged_trust(&p, &text).map_or(says_untrusted, |t| !t.is_trusted());
+        let writer = match written.map(|w| w.actor).filter(|a| !a.is_human()) {
+            Some(writer) => writer,
+            None if untrusted => quire_agent::Actor::unknown(""),
+            None => return None,
+        };
+        let kind = serde_json::to_value(writer.kind).ok()?.as_str()?.to_string();
+        Some(quire_sync::ActorRef { id: writer.id, label: writer.label, kind, trust: untrusted.then(|| UNTRUSTED.to_string()) })
     }
 
     fn incoming(&mut self, content: &quire_sync::Content) {
@@ -600,7 +624,12 @@ impl LocalStore for VaultStore {
             self.shared = true;
             self.share_now();
         }
-        self.incoming = content.actor.clone().map(|a| (quire_vault::ContentHash::of(&content.text), a, content.from.clone()));
+        self.incoming = content.actor.clone().map(|actor| Incoming {
+            path: content.path.clone(),
+            hash: quire_vault::ContentHash::of(&content.text),
+            actor,
+            from: content.from.clone(),
+        });
     }
 
     fn read(&self, path: &str) -> Option<String> {

@@ -5,7 +5,7 @@
 "apps/quire-cli" = 66
 "apps/quire-desktop" = 2824
 "crates/quire-agent" = 1630
-"crates/quire-app" = 5941
+"crates/quire-app" = 5938
 "crates/quire-assistant" = 73
 "crates/quire-mcp" = 1680
 "crates/quire-sync" = 2505
