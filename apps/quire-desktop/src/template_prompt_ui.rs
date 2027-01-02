@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A template's questions, asked in place (`docs/design/0.9.md` §E.3): under a view
-//! with `new: Templates/X.md` ("+ New"), and under a note that still has
-//! `{{prompt:…}}` fields to fill in.
-//!
 
 use std::collections::HashMap;
 
@@ -20,20 +16,16 @@ use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// Answers being typed, kept in egui's memory per form.
 #[derive(Clone, Default)]
 struct Form {
     open: bool,
     answers: HashMap<String, String>,
-    /// For a board: the column the new note goes in.
     column: String,
     prompts: Vec<Prompt>,
 }
 
-/// A board's column for the new note: the field, the columns, the pick.
 type Column<'a> = (&'a str, &'a [String], &'a mut String);
 
-/// One field per question: a text box, or a menu for `{{select:…}}`.
 fn fields(ui: &mut Ui, id: Id, column: Option<Column<'_>>, prompts: &[Prompt], answers: &mut HashMap<String, String>) -> bool {
     let mut enter = false;
     egui::Grid::new(id.with("grid")).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -68,12 +60,10 @@ fn fields(ui: &mut Ui, id: Id, column: Option<Column<'_>>, prompts: &[Prompt], a
     enter
 }
 
-/// The folder a view's new notes go in (for a board's "+").
 pub(crate) fn folder_of(spec: &ViewSpec, from: Option<&NotePath>) -> Option<String> {
     view_folder(spec, from)
 }
 
-/// The folder a view's new notes go in: its first folder source.
 fn view_folder(spec: &ViewSpec, from: Option<&NotePath>) -> Option<String> {
     spec.from.iter().find_map(|s| match s {
         Source::Folder(f) => {
@@ -89,7 +79,6 @@ fn view_folder(spec: &ViewSpec, from: Option<&NotePath>) -> Option<String> {
     })
 }
 
-/// "+ New" under a view with `new:`; asks the template's questions in place.
 pub(crate) fn new_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, from: Option<&NotePath>, groups: &[String], key: Id) {
     let Some(tpl) = spec.new.as_deref() else { return };
     let template = NotePath::new(if std::path::Path::new(tpl).extension().is_some() { tpl.to_string() } else { format!("{tpl}.md") });
@@ -112,7 +101,6 @@ pub(crate) fn new_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &View
     }
     let mut create = false;
     let mut cancel = false;
-    // A panel fill so the text boxes (drawn in `bg`) stand out.
     egui::Frame::NONE
         .fill(pal.panel)
         .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
@@ -152,7 +140,6 @@ fn submit(ws: &Workspace, spec: &ViewSpec, from: Option<&NotePath>, template: &N
     });
 }
 
-/// Fields left in a note made from a template: a small form to fill them in.
 pub(crate) fn fill_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palette) {
     let Some(d) = ws.doc(doc) else { return };
     let prompts = quire_app::templates_ui_state::pending_prompts(&d.text());
@@ -188,9 +175,6 @@ pub(crate) fn fill_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palette
     ui.data_mut(|d| d.insert_temp(id, answers));
 }
 
-/// "New note from template…" for a template with questions: asks them,
-/// then makes the note in the template's `folder:`, named by the title typed
-/// in the picker or the template's `name:`.
 pub(crate) struct TemplateDialog {
     template: NotePath,
     title: Option<String>,
@@ -241,7 +225,6 @@ impl OverlayView for TemplateDialog {
 
 #[cfg(test)]
 impl TemplateDialog {
-    /// A template with many questions, for `layout_check`.
     pub(crate) fn sample() -> Self {
         let prompts = (0..14)
             .map(|i| Prompt {

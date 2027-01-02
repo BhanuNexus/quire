@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Markdown → egui `LayoutJob`, memoized by content hash.
 
 use std::hash::{Hash, Hasher};
 
@@ -41,7 +40,6 @@ pub(crate) fn format_for(style: &Style, p: &Palette, size: f32, fonts: FontSuppo
         }
     }
     if style.emphasis {
-        // A true italic face, not a slanted regular.
         if fonts.bold && !style.strong && style.heading == 0 {
             f.font_id.family = FontFamily::Name(ITALIC.into());
         } else {
@@ -49,14 +47,11 @@ pub(crate) fn format_for(style: &Style, p: &Palette, size: f32, fonts: FontSuppo
         }
     }
     if style.quote {
-        // The editor draws a bar beside quotes; the text just recedes a little.
         f.color = p.quote;
     }
     if style.code_block || style.front_matter {
-        // Blocks get one background behind the whole block (drawn by the editor).
         f.font_id = FontId::new(size * 0.88, FontFamily::Monospace);
     } else if style.code || style.math {
-        // Inline code: a tight chip around the text, not the whole line height.
         f.font_id = FontId::new(size * 0.88, FontFamily::Monospace);
         f.background = p.code_bg;
         f.line_height = None;
@@ -128,12 +123,10 @@ pub(crate) fn build_job(text: &str, runs: &[StyleRun], p: &Palette, size: f32, f
 }
 
 impl HighlightCache {
-    /// Highlighted job for `text`; recomputed only when text or style inputs change.
     pub(crate) fn job(&mut self, text: &str, plain_mode: bool, p: &Palette, size: f32, fonts: FontSupport) -> LayoutJob {
         let mut h = std::hash::DefaultHasher::new();
         text.hash(&mut h);
         plain_mode.hash(&mut h);
-        // The whole palette: another theme recolours without clearing caches.
         p.hash(&mut h);
         size.to_bits().hash(&mut h);
         let key = h.finish();

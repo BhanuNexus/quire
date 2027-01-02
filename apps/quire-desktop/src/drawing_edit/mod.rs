@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Excalidraw drawing editor (0.13, docs/design/0.13-excalidraw.md): a
-//! surface for `.excalidraw` files and `.excalidraw.md` drawing notes.
-//!
-//! Tools: select (move, resize, rotate, marquee), hand, rectangle, diamond,
-//! ellipse, arrow and line (bound to shapes at their ends), freehand, text
-//! (in shapes too), pictures from the vault, and the eraser. Style: stroke
-//! and fill colours, fill style, stroke width and style, roughness, edges,
-//! arrowheads, opacity, font and size, alignment. Undo and redo, copy and
-//! paste (Excalidraw's clipboard JSON), duplicate, group, layers, align,
-//! lock, element links (`[[Note]]`, Ctrl+click or the ↗ badge).
-//!
-//! The file model is `quire_canvas::drawing` (every field kept); saving is
-//! `quire_app::drawings::save_drawing` (checked against the text last read,
-//! history, encrypted in a locked folder), 0.6 s after the last change and
-//! when the editor closes. Drawn in a clean style: no hand-drawn wobble.
 
 mod paint;
 
@@ -38,17 +23,13 @@ use crate::surfaces::Surface;
 use crate::theme::Palette;
 
 const SAVE_AFTER: Duration = Duration::from_millis(600);
-/// After a failed save, the next try.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 10.0;
-/// Excalidraw's grid.
 const GRID: f64 = 20.0;
-/// Meshes are made again this long after the zoom last changed.
 const ZOOM_REST: Duration = Duration::from_millis(150);
 const PANEL_W: f32 = 228.0;
 
-/// A tool, with its Excalidraw keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
     Select,
@@ -65,7 +46,6 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    /// (tool, icon, name, keys)
     pub(crate) const ALL: [(Self, &'static str, &'static str, &'static str); 11] = [
         (Self::Hand, "✋", "Hand (pan)", "H"),
         (Self::Select, "↖", "Select", "V or 1"),
@@ -80,7 +60,6 @@ impl Tool {
         (Self::Eraser, "⌫", "Eraser", "E or 0"),
     ];
 
-    /// The element type it makes.
     const fn kind(self) -> Option<&'static str> {
         match self {
             Self::Rectangle => Some("rectangle"),
@@ -111,9 +90,6 @@ impl Tool {
     }
 }
 
-/// Keyboard shortcuts with modifiers (Excalidraw's, where Quire's own don't
-/// take them; `keys_dont_conflict` checks this against Quire's keymap).
-/// (keys as Settings writes them, what they do)
 pub(crate) const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Z", "Undo"),
     ("Ctrl+Shift+Z", "Redo"),
@@ -132,7 +108,6 @@ pub(crate) const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Quote", "Grid on or off"),
 ];
 
-/// What a drag is doing.
 #[derive(Debug, Clone)]
 enum Drag {
     Pan,
@@ -145,7 +120,6 @@ enum Drag {
     Erase { hits: Vec<String> },
 }
 
-/// The file as changed elsewhere, while there were edits here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Elsewhere {
     Changed(String),
@@ -165,34 +139,27 @@ impl Elsewhere {
     }
 }
 
-/// A text being typed in.
 #[derive(Debug, Clone)]
 struct Typing {
     id: String,
     buf: String,
-    /// Made for this typing: removed again when left empty.
     fresh: bool,
     focused: bool,
 }
 
 thread_local! {
-    /// Paths the person chose to see as Markdown (this session).
     static AS_MARKDOWN: std::cell::RefCell<HashSet<NotePath>> = std::cell::RefCell::new(HashSet::new());
 }
 
-/// The editor for one drawing.
 pub(crate) struct DrawingEditor {
     path: NotePath,
     loaded: bool,
     d: Option<Drawing>,
-    /// The file can't be read as a drawing: shown, never written.
     error: Option<String>,
-    /// The file's text as last read or written: saves are checked against it.
     disk_text: String,
     disk_gen: u64,
     dirty: bool,
     last_edit: Instant,
-    /// Changed elsewhere while there were edits here.
     conflict: Option<Elsewhere>,
     save_failed: Option<Instant>,
     hist: History,
@@ -212,7 +179,6 @@ pub(crate) struct DrawingEditor {
     images: HashMap<String, Option<TextureHandle>>,
     panel: bool,
     picker: Option<String>,
-    /// The link being typed in the panel: (element, its link then, text).
     link_buf: Option<(String, String, String)>,
     vault: Option<Vault>,
     ctx: Option<egui::Context>,
@@ -220,14 +186,9 @@ pub(crate) struct DrawingEditor {
     done: bool,
     last_frame_ms: f32,
     drawn: paint::Drawn,
-    /// The canvas's rect last frame.
     last_rect: Rect,
-    /// A message for the person, shown in the next frame.
     notice: Option<String>,
-    /// This editor's widgets' id (stable when the drawing is renamed).
     uid: u64,
-    /// Whether there are edits not yet written, as the workspace sees it (a
-    /// folder about to lock waits for it), and the save request last obeyed.
     unsaved: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     save_seen: u64,
 }
@@ -280,8 +241,6 @@ impl DrawingEditor {
         }
     }
 
-    // ------------------------------------------------------------ file
-
     fn load(&mut self, ws: &Workspace) {
         self.loaded = true;
         self.vault = ws.vault().cloned();
@@ -310,7 +269,6 @@ impl DrawingEditor {
         }
     }
 
-    /// Read the file again (changed elsewhere, no edits here).
     fn reload(&mut self, text: String) {
         match Drawing::parse(&text) {
             Ok(d) => {
@@ -329,10 +287,6 @@ impl DrawingEditor {
         self.drag = None;
     }
 
-    /// Take in a change made elsewhere: reload, or hold it as a conflict.
-    /// A file that can't be read but is there (its folder locked again, a
-    /// passing read error) is left alone; one that is gone may have been
-    /// renamed in its folder (followed), or deleted (asked).
     fn absorb(&mut self, ws: &mut Workspace) {
         let generation = ws.features.canvas.disk_generation(&self.path);
         if generation == self.disk_gen {
@@ -356,7 +310,7 @@ impl DrawingEditor {
             }
         };
         if theirs == self.disk_text {
-            return; // our own save
+            return;
         }
         if !self.dirty && self.conflict.is_none() {
             self.reload(theirs);
@@ -370,9 +324,6 @@ impl DrawingEditor {
         }
     }
 
-    /// The drawing gone from its path: another drawing in the same folder
-    /// holding exactly the text last read or written (a rename, in Quire or
-    /// elsewhere). Only when there is one such file.
     fn renamed_to(&self) -> Option<NotePath> {
         let vault = self.vault.as_ref()?;
         let listed = vault.storage().list_under(self.path.folder()).ok()?;
@@ -395,12 +346,8 @@ impl DrawingEditor {
         self.save_as(ws, true);
     }
 
-    /// [`Self::save`]; `ask` says whether a change elsewhere is announced as
-    /// a question (not when the tab is closing: nothing is left to choose).
     fn save_as(&mut self, ws: &mut Workspace, ask: bool) {
         let Some(d) = &self.d else { return };
-        // No edit, no write (data review #8): a file is never rewritten
-        // just because it was opened.
         if !self.dirty || self.error.is_some() || self.conflict.is_some() {
             return;
         }
@@ -437,19 +384,14 @@ impl DrawingEditor {
         }
     }
 
-    /// Pictures of this drawing elsewhere (embeds in notes) are drawn again.
     fn refresh_pictures(&self) {
         if let (Some(ctx), Some(abs)) = (&self.ctx, self.vault.as_ref().and_then(|v| v.storage().absolute(&self.path))) {
             ctx.forget_image(&format!("file://{}", abs.display()));
         }
     }
 
-    /// Keep this version and put theirs beside it, or the other way round.
-    /// For a drawing deleted elsewhere, "theirs" closes the tab: nothing is
-    /// written (unsaved edits go to a copy, as on every close).
     fn resolve(&mut self, ws: &mut Workspace, keep_mine: bool) {
         if !keep_mine && self.conflict == Some(Elsewhere::Deleted) {
-            // Closing: the edits are kept in a copy first, and the tab stays if that fails.
             if self.keep_edits_in_copy(ws) {
                 self.done = true;
             }
@@ -469,7 +411,6 @@ impl DrawingEditor {
             ws.notify(NoticeLevel::Info, format!("The other version is in “{}”", copy.file_name()));
         }
         if keep_mine {
-            // Save ours over theirs (the copy holds theirs).
             self.disk_text = theirs.text().unwrap_or_default().to_string();
             self.dirty = true;
             self.save(ws);
@@ -478,9 +419,6 @@ impl DrawingEditor {
         }
     }
 
-    /// Write the edits to a free "(unsaved edits n)" copy beside the file
-    /// (when they can't be written over it), and say so. `false`, with the
-    /// edits still unsaved and the person told, when no copy could be written.
     fn keep_edits_in_copy(&mut self, ws: &mut Workspace) -> bool {
         let (Some(d), Some(vault)) = (&self.d, self.vault.clone()) else { return true };
         let text = d.to_text();
@@ -501,8 +439,6 @@ impl DrawingEditor {
             }
         }
     }
-
-    // ------------------------------------------------------------ edits
 
     fn checkpoint(&mut self) {
         if let Some(d) = &self.d {
@@ -527,7 +463,6 @@ impl DrawingEditor {
         }
     }
 
-    /// Run an edit on the selection as one undo step.
     fn on_sel(&mut self, f: impl FnOnce(&mut Drawing, &[String], &mut Cx)) {
         if self.sel.is_empty() || self.d.is_none() {
             return;
@@ -540,14 +475,11 @@ impl DrawingEditor {
         self.touch();
     }
 
-    /// The selection without locked elements.
     fn unlocked_sel(&self) -> Vec<String> {
         let Some(d) = &self.d else { return Vec::new() };
         self.sel.iter().filter(|id| d.get(id).is_some_and(|e| e.bool("locked") != Some(true))).cloned().collect()
     }
 
-    /// Set a style field on the selection (bound texts take the font and
-    /// colour fields), and make it the default for new elements.
     fn set_style(&mut self, key: &str, v: &Json) {
         match (key, v) {
             ("strokeColor", Json::Str(s)) => self.style.stroke.clone_from(s),
@@ -607,14 +539,12 @@ impl DrawingEditor {
                     .collect();
             }
         }
-        // A new font size or family: the text's box is measured again.
         for (id, raw) in measured {
             self.commit_text_size(&id, &raw);
         }
         self.touch();
     }
 
-    /// Measure a text element's text at its size and set it.
     fn commit_text_size(&mut self, id: &str, raw: &str) {
         let Some(d) = &mut self.d else { return };
         let Some(e) = d.get(id) else { return };
@@ -640,7 +570,6 @@ impl DrawingEditor {
             return;
         }
         self.on_sel(Drawing::erase);
-        // Locked elements stay (and stay selected).
         self.sel.retain(|s| !gone.contains(s));
     }
 
@@ -688,7 +617,6 @@ impl DrawingEditor {
             self.touch();
             return;
         }
-        // Plain text: a new text element.
         let t = text.trim_end();
         if t.is_empty() {
             return;
@@ -702,13 +630,11 @@ impl DrawingEditor {
         self.touch();
     }
 
-    /// The text bound inside `container`.
     fn bound_text(&self, container: &str) -> Option<String> {
         let d = self.d.as_ref()?;
         drawing::live(&d.state.elements).find(|e| e.str("containerId") == Some(container)).and_then(|e| e.str("id")).map(str::to_string)
     }
 
-    /// Start typing in element `id` (a text), or in a shape (its bound text, made if missing).
     fn edit_text_of(&mut self, id: &str) {
         let Some(d) = &self.d else { return };
         let Some(e) = d.get(id) else { return };
@@ -728,7 +654,6 @@ impl DrawingEditor {
             self.edit_text_of(&t);
             return;
         }
-        // A new text inside the shape.
         self.checkpoint();
         let Some(d) = &mut self.d else { return };
         let (cx0, cy0) = drawing::center(d.get(id).expect("checked"));
@@ -747,7 +672,6 @@ impl DrawingEditor {
         self.typing = Some(Typing { id: tid, buf: String::new(), fresh: true, focused: false });
     }
 
-    /// Finish typing: set the text, or drop a new text left empty.
     fn finish_typing(&mut self) {
         let Some(t) = self.typing.take() else { return };
         if t.buf.trim().is_empty() {
@@ -780,8 +704,6 @@ impl DrawingEditor {
         self.touch();
     }
 
-    // ------------------------------------------------------------ view
-
     fn view(&self, rect: Rect) -> View {
         View { rect, offset: self.offset, zoom: self.zoom }
     }
@@ -809,7 +731,6 @@ impl DrawingEditor {
         if self.snap { ((p.0 / GRID).round() * GRID, (p.1 / GRID).round() * GRID) } else { p }
     }
 
-    /// The topmost element under `p` (scene units).
     fn hit(&self, p: (f64, f64)) -> Option<String> {
         let d = self.d.as_ref()?;
         let tol = f64::from(6.0 / self.zoom);
@@ -823,13 +744,10 @@ impl DrawingEditor {
             .map(str::to_string)
     }
 
-    /// What clicking `id` selects: its outermost group.
     fn select_target(&self, id: &str) -> Vec<String> {
         self.d.as_ref().map_or_else(|| vec![id.to_string()], |d| d.group_of(id))
     }
 
-    /// Selection handles of the one selected element (screen): eight around
-    /// its box (rotated with it), and rotation above. `None`: no handles.
     fn handles(&self, view: View) -> Option<(Vec<Pos2>, Pos2)> {
         let [id] = self.sel.as_slice() else { return None };
         let e = self.d.as_ref()?.get(id)?;
@@ -838,7 +756,7 @@ impl DrawingEditor {
         }
         let kind = e.str("type").unwrap_or_default();
         if matches!(kind, "arrow" | "line") && drawing::points(e).len() == 2 {
-            return None; // end points instead
+            return None;
         }
         let (x, y, w, h) = drawing::bbox(e);
         let a = e.num("angle").unwrap_or(0.0);
@@ -863,7 +781,6 @@ impl DrawingEditor {
         Some((hs, rot((x + w / 2.0, y - up))))
     }
 
-    /// The end points of a two-point arrow or line (screen), if one is selected.
     fn end_points(&self, view: View) -> Option<(String, [Pos2; 2])> {
         let [id] = self.sel.as_slice() else { return None };
         let e = self.d.as_ref()?.get(id)?;
@@ -876,7 +793,6 @@ impl DrawingEditor {
             .then(|| (id.clone(), [view.to_screen((ox + pts[0].0, oy + pts[0].1)), view.to_screen((ox + pts[1].0, oy + pts[1].1))]))
     }
 
-    /// A shape an arrow end at `p` binds to (not `except`).
     fn bind_target(&self, p: (f64, f64), except: &str) -> Option<String> {
         let d = self.d.as_ref()?;
         let tol = f64::from(8.0 / self.zoom);
@@ -894,8 +810,6 @@ impl DrawingEditor {
             .map(str::to_string)
     }
 
-    // ------------------------------------------------------------ pictures
-
     fn texture(
         images: &mut HashMap<String, Option<TextureHandle>>,
         ws: &Workspace,
@@ -908,7 +822,6 @@ impl DrawingEditor {
             .entry(id.to_string())
             .or_insert_with(|| {
                 let bytes = picture_bytes(ws, path, &d.file_ref(id)?)?;
-                // Never larger than the GPU takes (security review M3).
                 let max_side = ctx.input(|i| i.max_texture_side) as u32;
                 let img = crate::drawing_ui::decode_picture(&bytes, max_side)?;
                 let size = [img.width() as usize, img.height() as usize];
@@ -918,7 +831,6 @@ impl DrawingEditor {
             .clone()
     }
 
-    /// Add a picture from the vault in the middle of the view.
     fn add_picture(&mut self, ws: &mut Workspace, file: &NotePath, rect: Rect) {
         let Some(vault) = ws.vault() else { return };
         let mime = drawings::picture_type(file.as_str()).unwrap_or("image/png");
@@ -961,9 +873,6 @@ impl DrawingEditor {
         self.touch();
     }
 
-    // ------------------------------------------------------------ links
-
-    /// Open an element's link: a note, a file, a heading, or a web address.
     fn open_link(ws: &mut Workspace, ctx: &egui::Context, link: &str, out: &mut PanelOut) {
         let l = link.trim();
         if let Some(inner) = l.strip_prefix("[[").and_then(|x| x.split("]]").next()) {
@@ -981,8 +890,6 @@ impl DrawingEditor {
             out.jumped = ws.open_link(l, None).is_some();
         }
     }
-
-    // ------------------------------------------------------------ the frame
 
     fn toolbar(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut PanelOut) {
         ui.horizontal_wrapped(|ui| {
@@ -1388,7 +1295,6 @@ impl DrawingEditor {
         let (x, y, w, h) = drawing::bbox(e);
         let size = e.num("fontSize").unwrap_or(20.0) as f32 * view.zoom;
         let fam = paint::family(e.num("fontFamily").unwrap_or(5.0) as i64);
-        // In a shape: the shape's box; else the text's own.
         let container = e.str("containerId").and_then(|c| self.d.as_ref()?.get(c)).map(|c| drawing::bbox(c));
         let (bx, by, bw, bh) = container.unwrap_or_else(|| (x, y, w.max(40.0), h.max(f64::from(size / view.zoom) * 1.25)));
         let r = Rect::from_min_max(view.to_screen((bx, by)), view.to_screen((bx + bw, by + bh))).expand(4.0);
@@ -1444,7 +1350,6 @@ impl DrawingEditor {
             }
         }
 
-        // ---- the scene
         let rest = self.zoomed_at.is_none_or(|t| t.elapsed() >= ZOOM_REST);
         if rest {
             self.zoomed_at = None;
@@ -1468,7 +1373,6 @@ impl DrawingEditor {
             return;
         }
 
-        // ---- selection and links
         let accent = Color32::from_rgb(105, 101, 219);
         let mut badges: Vec<(Rect, String)> = Vec::new();
         if let Some(d) = &self.d {
@@ -1528,7 +1432,6 @@ impl DrawingEditor {
             painter.rect_stroke(r, radius::SQUARE, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
         }
 
-        // ---- input
         let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
         let (scroll, zoom_delta, mods, space) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.key_down(Key::Space)));
         if resp.hovered() && self.typing.is_none() {
@@ -1545,7 +1448,6 @@ impl DrawingEditor {
         if resp.drag_started() {
             self.finish_typing();
             resp.request_focus();
-            // Where the button went down, not where the drag was recognised.
             let sp = ui.input(|i| i.pointer.press_origin()).or(pointer).unwrap_or_default();
             let p = self.view(rect).to_scene(sp);
             if self.tool == Tool::Hand || space || middle {
@@ -1586,7 +1488,6 @@ impl DrawingEditor {
             self.double_click(p);
         }
 
-        // ---- cursor
         if let Some(sp) = pointer.filter(|_| resp.hovered()) {
             let icon = match (&self.drag, self.tool) {
                 (Some(Drag::Pan), _) => CursorIcon::Grabbing,
@@ -1615,13 +1516,11 @@ impl DrawingEditor {
             ui.ctx().set_cursor_icon(icon);
         }
 
-        // ---- keys
         let focused = resp.has_focus() || (ui.memory(|m| m.focused().is_none()) && resp.hovered());
         if focused && self.typing.is_none() && self.picker.is_none() {
             if ui.memory(|m| m.focused().is_none()) {
                 resp.request_focus();
             }
-            // Arrow keys nudge the selection: they don't move the focus away.
             let id = resp.id;
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() });
@@ -1632,7 +1531,6 @@ impl DrawingEditor {
     }
 
     fn start_select_drag(&mut self, view: View, sp: Pos2, p: (f64, f64), shift: bool, alt: bool) {
-        // A handle of the one selected element.
         if let Some((hs, rot)) = self.handles(view) {
             let id = self.sel[0].clone();
             let e = self.d.as_ref().and_then(|d| d.get(&id)).cloned();
@@ -1670,7 +1568,6 @@ impl DrawingEditor {
                     }
                 }
                 self.checkpoint();
-                // Alt+drag: drag a copy (as Excalidraw).
                 if alt {
                     let sel = self.unlocked_sel();
                     if let Some(d) = &mut self.d {
@@ -1702,7 +1599,6 @@ impl DrawingEditor {
             Drag::Move { last, moved, dup } => {
                 let (mut dx, mut dy) = (p.0 - last.0, p.1 - last.1);
                 if self.snap {
-                    // Keep the selection's corner on the grid.
                     let corner = self
                         .d
                         .as_ref()
@@ -1739,7 +1635,6 @@ impl DrawingEditor {
                 }
                 let is_text = self.d.as_ref().and_then(|d| d.get(&id)).is_some_and(|e| e.str("type") == Some("text"));
                 if (shift || is_text) && handle % 2 == 0 {
-                    // Keep the shape's proportions (text always).
                     let (nw, nh) = ((x1 - x0).abs(), (y1 - y0).abs());
                     let (nw, nh) = if nw / aspect > nh { (nw, nw / aspect) } else { (nh * aspect, nh) };
                     match handle {
@@ -1752,7 +1647,6 @@ impl DrawingEditor {
                 let (nx0, nx1) = (x0.min(x1), x0.max(x1));
                 let (ny0, ny1) = (y0.min(y1), y0.max(y1));
                 let (nw, nh) = ((nx1 - nx0).max(1.0), (ny1 - ny0).max(1.0));
-                // The new centre, back in scene units (the far side stays put).
                 let cl = rotate_pt((nx0 + nw / 2.0, ny0 + nh / 2.0), c0, angle);
                 if let Some(d) = &mut self.d {
                     d.resize(&id, (cl.0 - nw / 2.0, cl.1 - nh / 2.0, nw, nh), &mut self.cx);
@@ -1797,7 +1691,6 @@ impl DrawingEditor {
                     "arrow" | "line" => {
                         let mut q = snapped;
                         if shift {
-                            // 15° steps.
                             let (dx, dy) = (q.0 - start.0, q.1 - start.1);
                             let step = std::f64::consts::PI / 12.0;
                             let a = (dy.atan2(dx) / step).round() * step;
@@ -1858,7 +1751,6 @@ impl DrawingEditor {
         let Some(drag) = self.drag.take() else { return };
         match drag {
             Drag::Move { moved: false, dup: false, .. } => {
-                // No move: no undo step.
                 if let Some(d) = &mut self.d {
                     self.hist.cancel(&mut d.state);
                 }
@@ -1890,7 +1782,6 @@ impl DrawingEditor {
                 let (_, _, w, h) = drawing::bbox(e);
                 let kind = e.str("type").unwrap_or_default().to_string();
                 if w.hypot(h) * f64::from(self.zoom) < 3.0 {
-                    // A click, not a drag: nothing made.
                     self.hist.cancel(&mut d.state);
                     self.sel.clear();
                     return;
@@ -2080,7 +1971,6 @@ impl DrawingEditor {
 }
 
 thread_local! {
-    /// The pointer's movement this frame (panning), set at the frame's start.
     static PAN_DELTA: std::cell::Cell<Vec2> = const { std::cell::Cell::new(Vec2::ZERO) };
 }
 
@@ -2093,7 +1983,6 @@ fn rotate_pt(p: (f64, f64), c: (f64, f64), a: f64) -> (f64, f64) {
     (c.0 + dx * co - dy * s, c.1 + dx * s + dy * co)
 }
 
-/// A colour swatch; `transparent` shows as a crossed box.
 fn swatch(ui: &mut egui::Ui, c: &str, on: bool, pal: &Palette) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     let col = excalidraw::Rgba::parse(c).map_or(Color32::TRANSPARENT, |c| {
@@ -2114,7 +2003,6 @@ fn swatch(ui: &mut egui::Ui, c: &str, on: bool, pal: &Palette) -> egui::Response
     resp.on_hover_text(c)
 }
 
-/// A text's box at size `size`: the widest line, and lines × line height.
 fn measure(ctx: &egui::Context, raw: &str, size: f64, family: i64, line_height: f64) -> (f64, f64) {
     let shown = drawing::display_text(raw);
     let font = FontId::new(size as f32, paint::family(family));
@@ -2126,16 +2014,12 @@ fn measure(ctx: &egui::Context, raw: &str, size: f64, family: i64, line_height: 
     (w.ceil(), (n * size * line_height).ceil())
 }
 
-/// [`measure`] without fonts (before the first frame): about 0.6 em a character.
 fn approx_measure(raw: &str, size: f64, line_height: f64) -> (f64, f64) {
     let shown = drawing::display_text(raw);
     let w = shown.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * size * 0.6;
     (w.ceil(), (shown.lines().count().max(1) as f64 * size * line_height).ceil())
 }
 
-/// A picture's bytes: a `data:` URL, or a vault file next to the drawing
-/// or above it (the path checks every embed passes); in a locked folder,
-/// decrypted in memory.
 fn picture_bytes(ws: &Workspace, drawing: &NotePath, f: &excalidraw::FileRef) -> Option<Vec<u8>> {
     use base64::Engine as _;
     match f {
@@ -2164,7 +2048,6 @@ impl Surface for DrawingEditor {
     }
 
     fn done(&self) -> bool {
-        // Not while edits are unwritten: the tab stays until they are.
         self.done && !self.dirty
     }
 
@@ -2236,7 +2119,6 @@ impl Surface for DrawingEditor {
             self.panel_ui(&mut pui, ws, pal, &mut out);
         }
         self.picker_ui(&ui.ctx().clone(), ws, pal, canvas_rect);
-        // The status line.
         let info = format!(
             "{} elements · {} drawn{} · {:.1} ms",
             self.d.as_ref().map_or(0, |d| drawing::live(&d.state.elements).count()),
@@ -2257,8 +2139,6 @@ impl Surface for DrawingEditor {
         out
     }
 
-    /// Not shown (another tab is): changes elsewhere are taken in, and edits
-    /// save as when shown (data review #4).
     fn tick(&mut self, ws: &mut Workspace) {
         if !self.loaded {
             return;
@@ -2270,16 +2150,11 @@ impl Surface for DrawingEditor {
         self.report_unsaved(ws);
     }
 
-    /// The tab closes or the app quits: write what is not written yet while
-    /// the workspace can still keep a history version and nudge sync (the
-    /// `Drop` write is only the last resort).
     fn close(&mut self, ws: &mut Workspace) {
         if self.loaded {
             self.drag = None;
             self.finish_typing();
             self.save_as(ws, false);
-            // Edits that can't go over the file (it changed elsewhere) are
-            // kept in a copy beside it; if that fails they stay unsaved.
             if self.dirty && self.conflict.is_some() {
                 self.keep_edits_in_copy(ws);
             }
@@ -2289,9 +2164,6 @@ impl Surface for DrawingEditor {
 }
 
 impl DrawingEditor {
-    /// Tell the workspace whether edits wait to be written, and write them
-    /// now when it asks (a folder is about to lock; a locked folder can't be
-    /// written, so the autosave delay can't be waited out).
     fn report_unsaved(&mut self, ws: &mut Workspace) {
         let flag = std::rc::Rc::clone(self.unsaved.get_or_insert_with(|| ws.features.canvas.register_drawing(&self.path)));
         if ws.features.canvas.save_now != self.save_seen {
@@ -2302,13 +2174,9 @@ impl DrawingEditor {
                 self.save(ws);
             }
         }
-        // A drawing in "changed elsewhere" with edits still holds unsaved
-        // work: a lock must not run past it (the edits could not be written
-        // once the folder is locked).
         flag.set(self.dirty && self.error.is_none());
     }
 
-    /// Save once the edits have rested (not during a drag or while typing).
     fn autosave(&mut self, ws: &mut Workspace) {
         if !self.dirty || self.drag.is_some() || self.typing.is_some() {
             return;
@@ -2324,8 +2192,6 @@ impl DrawingEditor {
 }
 
 impl Drop for DrawingEditor {
-    /// Closing (or quitting) with unsaved edits: write them through the same
-    /// checked write; if the file changed meanwhile, keep them in a copy.
     fn drop(&mut self) {
         self.finish_typing();
         let (Some(d), Some(vault)) = (&self.d, &self.vault) else { return };
@@ -2347,8 +2213,6 @@ impl Drop for DrawingEditor {
     }
 }
 
-/// Write `text` (a drawing's unsaved edits) to a free `(unsaved edits n)`
-/// name beside `path`, never over a file. The copy's path, or why not.
 fn write_edits_copy(vault: &Vault, path: &NotePath, text: &str) -> Result<NotePath, String> {
     let (stem, ext) = drawings::split_name(path);
     for n in 1..1000 {
@@ -2362,8 +2226,6 @@ fn write_edits_copy(vault: &Vault, path: &NotePath, text: &str) -> Result<NotePa
     Err("every name for a copy is taken".to_string())
 }
 
-/// Open the editor for `path`: a drawing note's Markdown tab, if open, is
-/// saved and closed (one editor at a time per file).
 pub(crate) fn open(ws: &mut Workspace, surfaces: &mut crate::surfaces::Surfaces, path: &NotePath) {
     AS_MARKDOWN.with_borrow_mut(|m| m.remove(path));
     if let Some(id) = ws.docs().iter().find(|d| d.path.as_ref() == Some(path)).map(|d| d.id) {
@@ -2372,8 +2234,6 @@ pub(crate) fn open(ws: &mut Workspace, surfaces: &mut crate::surfaces::Surfaces,
     surfaces.open(Box::new(DrawingEditor::new(path)));
 }
 
-/// Once a frame: a drawing note shown as Markdown opens in the editor
-/// instead, unless the person chose Markdown for it.
 pub(crate) fn route(ws: &mut Workspace, surfaces: &mut crate::surfaces::Surfaces) {
     if surfaces.active.is_some() {
         return;
@@ -2385,7 +2245,6 @@ pub(crate) fn route(ws: &mut Workspace, surfaces: &mut crate::surfaces::Surfaces
     open(ws, surfaces, &path);
 }
 
-/// The drawing an embed in a note points to (`![[Plan.excalidraw]]`).
 pub(crate) fn embed_target(ws: &Workspace, target: &str) -> Option<NotePath> {
     let t = target.split(['|', '#']).next().unwrap_or(target).trim();
     if !excalidraw::is_drawing(t) {

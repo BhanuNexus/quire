@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Trust tools in the desktop (`docs/design/0.9.md` §C, §7.2, §7.3):
-//!
-//! * the Inbox's contradiction, staleness and citation items, with their
-//!   actions (registered in `registry::INBOX_KINDS`);
-//! * the bar above a note whose citations need a look (`EDITOR_BANNERS`);
-//! * the note under a drifted citation's footnote (`paint_widget`);
-//! * Settings → AI (its Features section draws these): ask style, citation checks, staleness, and the
-//!   contradiction finder (Preview) with its estimate, cap and usage.
 
 use std::fmt::Write as _;
 use std::sync::mpsc;
@@ -27,9 +19,6 @@ use crate::panels::PanelOut;
 use crate::registry::{FeatureUi, InboxAct};
 use crate::theme::Palette;
 
-// ------------------------------------------------------------------ Inbox
-
-/// Items this module draws in the Inbox.
 pub(crate) const fn is_trust_item(item: &InboxItem) -> bool {
     matches!(
         item,
@@ -59,7 +48,6 @@ fn stale_reason(r: &StaleReason) -> String {
     describe(&r)
 }
 
-/// The item's text in the Inbox card.
 pub(crate) fn inbox_body(ui: &mut egui::Ui, _ws: &Workspace, s: &StoredItem, pal: &Palette) {
     match &s.item {
         InboxItem::Contradiction { a, b, verdict, confidence, rationale } => {
@@ -101,7 +89,6 @@ pub(crate) fn inbox_body(ui: &mut egui::Ui, _ws: &Workspace, s: &StoredItem, pal
     }
 }
 
-/// The item's own actions (the Inbox adds Dismiss and Snooze).
 pub(crate) fn inbox_actions(ui: &mut egui::Ui, _ws: &Workspace, s: &StoredItem, _pal: &Palette) -> Option<InboxAct> {
     let mut act: Option<InboxAct> = None;
     match &s.item {
@@ -179,13 +166,10 @@ fn open_button(ui: &mut egui::Ui, path: &NotePath, lines: Option<(u32, u32)>, ac
     }
 }
 
-// ------------------------------------------------------------------ banner
-
 pub(crate) fn banner_available(ws: &Workspace) -> bool {
     ws.active_doc().and_then(|d| d.path.as_ref()).is_some_and(|p| ws.features.trust.flagged(p) > 0)
 }
 
-/// "2 citations in this note need a look · Check again".
 pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let Some(path) = ws.active_doc().and_then(|d| d.path.clone()) else { return out };
@@ -221,9 +205,6 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi,
     out
 }
 
-// ------------------------------------------------------------------ widget
-
-/// The note under a flagged citation's footnote.
 pub(crate) fn paint_widget(ui: &mut egui::Ui, ws: &Workspace, id: WidgetId, pal: &Palette) -> (f32, Option<ActionId>) {
     let Some((_, c)) = ws.citation_for_widget(id.id) else { return (0.0, None) };
     let mut clicked = None;
@@ -281,11 +262,6 @@ pub(crate) fn paint_widget(ui: &mut egui::Ui, ws: &Workspace, id: WidgetId, pal:
     (r.rect.height() + 8.0, clicked)
 }
 
-// ------------------------------------------------------------------ settings
-
-/// `text` (the note at `path`) for the Markdown preview: " ⚠ …" at the end
-/// of each flagged citation footnote, and the footnotes' `quire:cite`
-/// comments left out (the preview would show them as text).
 pub(crate) fn mark_flagged_citations(ws: &Workspace, path: &NotePath, text: String) -> String {
     let text = flag_citations(ws, path, text);
     if !text.contains("<!-- quire:cite") {
@@ -316,7 +292,6 @@ fn flag_citations(ws: &Workspace, path: &NotePath, mut text: String) -> String {
             AnchorStatus::Drifted { .. } => "the quoted text changed",
             _ => "check this citation",
         };
-        // Before the `quire:cite` comment, which the preview hides.
         let visible = line.find("<!--").map_or(line, |i| &line[..i]);
         let at = r.start + visible.trim_end().len();
         text.insert_str(at, &format!(" ⚠ *{why}*"));
@@ -324,12 +299,9 @@ fn flag_citations(ws: &Workspace, path: &NotePath, mut text: String) -> String {
     text
 }
 
-/// The trust part of Settings → AI: state.
 #[derive(Default)]
 pub(crate) struct TrustSettingsUi {
-    /// Working out the first run's size: (passages, not yet read).
     estimate: Option<mpsc::Receiver<(usize, usize)>>,
-    /// The estimate, waiting for the person to confirm.
     confirm: Option<(usize, usize)>,
 }
 
@@ -411,7 +383,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                 let mut on = ws.settings.trust.contradictions;
                 if ui.checkbox(&mut on, format!("Find contradictions with {}", m.name())).changed() {
                     if on {
-                        // Show what the first run costs before starting it.
                         let vault = ws.vault().cloned();
                         let notes: Vec<(NotePath, String)> = {
                             let ix = ws.index().read();

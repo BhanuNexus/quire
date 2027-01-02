@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reviewing an agent's suggestion on a canvas. The review opens the
-//! `.canvas` file as text; because Quire writes one card or connection per
-//! line, every suggested change is one card. This bar above it says what
-//! each change does in words ("Add text node “Undo is cheap”") and opens the
-//! canvas itself.
 
 use std::time::{Duration, Instant};
 
@@ -20,13 +15,10 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// What the bar shows, worked out at most every two seconds.
-/// Each suggestion's title and its changes in words.
 type Suggestions = Vec<(String, Vec<String>)>;
 
 #[derive(Default)]
 pub(crate) struct CanvasUi {
-    /// For which file and revision, when, and what.
     review: Option<(NotePath, u64, Instant, Suggestions)>,
 }
 
@@ -34,12 +26,10 @@ fn is_canvas(p: &NotePath) -> bool {
     p.as_str().to_ascii_lowercase().ends_with(".canvas")
 }
 
-/// The bar is shown while a canvas is open as text.
 pub(crate) fn banner_available(ws: &Workspace) -> bool {
     ws.active_doc().and_then(|d| d.path.as_ref()).is_some_and(is_canvas)
 }
 
-/// The agent suggestions for `path`, each as its title and node-level changes.
 fn suggestions(ws: &Workspace, path: &NotePath, current: &str) -> Suggestions {
     let Some(store) = ws.agent_store() else { return Vec::new() };
     let filter = ProposalFilter { status: Some(ProposalStatus::Pending), path: Some(path.clone()), ..ProposalFilter::default() };

@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Inbox tab of the right panel: suggested changes, checks, contradictions, stale notes (`docs/design/0.9.md` §7.3).
-//!
-//! Suggested changes are grouped by agent run with Review,
-//! Accept all and Reject all; checks are batched per kind with their quick
-//! fixes; a changed agent policy or `AGENTS.md` waits here for approval.
-//! Filters by kind, agent and folder; snooze for a day or a week; resolved
-//! suggestions on request. A suggestion under review has its banner above
-//! the note (`review_ui::banner`).
 
 #[path = "review_ui.rs"]
 pub(crate) mod review_ui;
@@ -29,21 +21,16 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// UI state kept between frames (in [`FeatureUi`]).
 #[derive(Default)]
 pub(crate) struct InboxUi {
     filters: Filters,
     folder: String,
-    /// Groups and check batches opened up.
     expanded: HashSet<String>,
-    /// A new note shown in full (its path); the review banner's too.
     pub(crate) preview: Option<String>,
     show_policy_diff: bool,
     show_instructions_diff: bool,
 }
 
-/// Whether the tab is offered.
-/// Shown while review history stays on each device (Settings → Sync).
 pub(crate) const OTHER_DEVICES_OFF: &str =
     "Suggestions from other devices appear here when 'Also sync vault settings and review history' is on (Settings → Sync).";
 
@@ -51,7 +38,6 @@ pub(crate) const fn available(ws: &Workspace) -> bool {
     ws.agent_store().is_some()
 }
 
-/// The tab's label, with the count.
 pub(crate) fn label(ws: &Workspace) -> String {
     let a = &ws.features.agent.inbox;
     let n = a.badge(&|c| a.lint_prefs.level(c) != quire_app::agent::lint::Level::On);
@@ -66,7 +52,6 @@ fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, n: usize) {
     }
 }
 
-/// Something to do once drawing is over (drawing borrows the data).
 type Act = crate::registry::InboxAct;
 
 fn snooze_menu(ui: &mut egui::Ui, fingerprint: &str, act: &mut Option<Act>) {
@@ -180,13 +165,10 @@ fn body(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act:
     if f.show_resolved {
         resolved(ui, ws, pal, act);
     }
-    // Agents on a server (quire-cli serve) keep their suggestions there
-    // unless review history travels with sync.
     if ws.sync.config.is_some() && !ws.sync_shares_state() && f.section.is_none_or(|s| s == Section::Suggested) {
         ui.add_space(space::BASE);
         ui.add(egui::Label::new(RichText::new(OTHER_DEVICES_OFF).size(font::CAPTION).color(pal.muted)).wrap());
     }
-    // Looking at checks resets the weekly digest.
     if digest_seen && data.digest_due() && act.is_none() {
         *act = Some(Box::new(|ws: &mut Workspace, _| {
             if let Some(store) = ws.agent_store().cloned() {
@@ -215,7 +197,6 @@ fn body(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act:
     ui.add_space(space::ROOMY);
 }
 
-/// A card around one entry.
 fn card<R>(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::NONE
         .fill(pal.bg)
@@ -304,7 +285,6 @@ fn group(ui: &mut egui::Ui, g: &Group<'_>, st: &mut InboxUi, pal: &Palette, act:
     });
 }
 
-/// Lint findings, batched per check.
 fn checks(ui: &mut egui::Ui, ws: &Workspace, items: &[&StoredItem], st: &mut InboxUi, pal: &Palette, act: &mut Option<Act>) {
     if let Ok(Some(run)) = ws.features.agent.lint.last.lock().map(|l| l.clone()) {
         let mins = run.at.elapsed().as_secs() / 60;
@@ -391,14 +371,12 @@ fn open_button(ui: &mut egui::Ui, path: &NotePath, act: &mut Option<Act>) {
     }
 }
 
-/// A quick fix is the person's own edit (direct, with history and a ledger entry).
 fn apply_fix(ws: &mut Workspace, cs: quire_app::agent::ChangeSet, fingerprint: &str) {
     let Some(store) = ws.agent_store().cloned() else { return };
     ws.save_all();
     match store.submit(&Actor::human(&store.device().id), cs) {
         Ok(_) => {
             let _ = store.inbox().resolve(fingerprint);
-            // The watcher brings the changed notes into the index; check again after.
             ws.features.agent.lint.now.store(true, std::sync::atomic::Ordering::Release);
         }
         Err(e) => ws.notify(NoticeLevel::Error, format!("Couldn't fix it: {e}")),
@@ -415,9 +393,6 @@ fn dismiss(ws: &mut Workspace, fingerprint: &str) {
     ws.features.agent.reload_inbox_soon();
 }
 
-/// Findings of other features: drawn by their owner when it registered
-/// their kind (`registry::INBOX_KINDS`), else plainly with Open; then
-/// Dismiss and Snooze.
 fn finding(ui: &mut egui::Ui, ws: &Workspace, s: &StoredItem, pal: &Palette, act: &mut Option<Act>) {
     if let Some(kind) = crate::registry::INBOX_KINDS.iter().find(|k| (k.handles)(&s.item)) {
         card(ui, pal, |ui| {
@@ -463,7 +438,6 @@ fn finding(ui: &mut egui::Ui, ws: &Workspace, s: &StoredItem, pal: &Palette, act
     });
 }
 
-/// A small line diff (old → new), for policy and instructions changes.
 pub(crate) fn diff_view(ui: &mut egui::Ui, old: &str, new: &str, pal: &Palette, scroll_id: &str) {
     let lines = diff(old, new, 2);
     egui::Frame::NONE
@@ -495,7 +469,6 @@ pub(crate) fn diff_view(ui: &mut egui::Ui, old: &str, new: &str, pal: &Palette, 
         });
 }
 
-/// Policy and instructions changed elsewhere: waiting for approval here.
 fn permissions(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act: &mut Option<Act>) -> usize {
     let data = &ws.features.agent.inbox;
     let mut n = 0;
@@ -524,7 +497,6 @@ fn permissions(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palett
                     st.show_policy_diff = !st.show_policy_diff;
                 }
                 if ui.button("Approve on this device").clicked() {
-                    // Exactly the file shown here: refused if it changed since.
                     let shown = p.file_hash();
                     *act = Some(Box::new(move |ws: &mut Workspace, _| {
                         if let Some(store) = ws.agent_store().cloned() {
@@ -583,7 +555,6 @@ fn permissions(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palett
     n
 }
 
-/// Suggestions already decided ("Resolved").
 fn resolved(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, act: &mut Option<Act>) {
     let list = &ws.features.agent.inbox.resolved;
     heading(ui, pal, "Resolved", list.len());
@@ -608,8 +579,6 @@ fn resolved(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, act: &mut Option<A
                 RichText::new(format!("{} · {who} · {status}", review_ui::short_time(p.updated))).size(font::CAPTION).color(pal.muted),
             );
             ui.label(RichText::new(&p.title).size(font::SMALL).color(pal.text));
-            // Settled here by decisions made on another device: say so,
-            // and let the person reopen it here (0.10.1 security review #11).
             if let Some(dev) = &p.settled_by {
                 let on = ws.agent_store().map_or_else(|| quire_app::agent::device_label(dev, ""), |s| s.device_label(dev));
                 ui.label(RichText::new(format!("decided on {on}")).size(font::CAPTION).color(pal.warn));

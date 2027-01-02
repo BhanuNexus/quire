@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The PDF surface (`docs/design/0.9.md` §G.2).
-//!
-//! Full edition: pages are rendered on a worker thread at the zoom and
-//! screen density, the 12 most recent page images are kept, and only pages
-//! in view are drawn. A text layer gives selection, copy, find and links;
-//! highlights (text or area) are kept in the PDF's annotation note, shown
-//! in a side list, and found again when the PDF changes.
-//!
-//! Quire Lite has no page renderer: it shows each page's text with find,
-//! the highlights from the annotation note, and "Open in system viewer".
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -33,7 +23,6 @@ use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
 
-/// Page images kept.
 const TEXTURES: usize = 12;
 #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
 const GAP: f32 = 16.0;
@@ -133,7 +122,6 @@ fn worker(bytes: &[u8], rx: &Receiver<Req>, tx: &Sender<Resp>, ctx: &egui::Conte
     }
 }
 
-/// An area of a page as a PNG (twice the page's size in points).
 #[cfg(feature = "typeset")]
 fn crop(doc: &PdfDoc, page: usize, q: Quad) -> Option<Vec<u8>> {
     let info = doc.page_info(page).ok()?;
@@ -151,7 +139,6 @@ fn crop(doc: &PdfDoc, page: usize, q: Quad) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// Page, start and end of an area highlight being drawn (PDF points).
 type AreaDrag = (usize, (f32, f32), (f32, f32));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +147,6 @@ enum Tool {
     Area,
 }
 
-/// Colours of highlights by name.
 fn highlight_color(name: &str, pal: &Palette) -> Color32 {
     let (r, g, b) = match name {
         "green" => (120, 220, 120),
@@ -172,7 +158,6 @@ fn highlight_color(name: &str, pal: &Palette) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, if pal.dark { 90 } else { 110 })
 }
 
-/// The PDF surface.
 pub(crate) struct PdfSurface {
     path: NotePath,
     tx: Option<Sender<Req>>,
@@ -189,16 +174,13 @@ pub(crate) struct PdfSurface {
     texts: HashMap<usize, (PageText, Vec<PageLink>)>,
     text_pending: HashSet<usize>,
     all_text: Option<Vec<PageText>>,
-    /// Page, anchor char and head char of a text selection.
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     selection: Option<(usize, usize, usize)>,
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     selecting: bool,
-    /// An area being drawn: page, start and end in PDF points.
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     area: Option<AreaDrag>,
     find_query: String,
-    /// Frames left to ask for the focus for the find box.
     find_focus: u8,
     hits: Vec<(usize, Vec<Quad>)>,
     hit: usize,
@@ -215,7 +197,6 @@ pub(crate) struct PdfSurface {
     current_page: usize,
     pending_jump: Option<pdf_state::Jump>,
     show_list: bool,
-    /// Put the caret in the chosen highlight's comment box.
     focus_comment: bool,
 }
 
@@ -274,7 +255,6 @@ impl PdfSurface {
         let (rtx, rrx) = crossbeam_channel::unbounded();
         let c = ctx.clone();
         let spawned = std::thread::Builder::new().name("quire-pdf".into()).spawn(move || {
-            // A panic in the renderer is caught inside quire-pdf; this is a last guard.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(&bytes, &qrx, &rtx, &c)));
         });
         if spawned.is_err() {
@@ -306,7 +286,6 @@ impl PdfSurface {
                     match img {
                         Ok(img) => {
                             let t = ctx.load_texture(format!("quire-pdf-{}-{page}-{key}", self.path), img, egui::TextureOptions::LINEAR);
-                            // Keep the newest page images only.
                             self.textures.retain(|(p, k), _| !(*p == page && *k != key));
                             self.lru.retain(|(p, _)| *p != page);
                             self.textures.insert((page, key), t);
@@ -365,7 +344,6 @@ impl PdfSurface {
         self.pages.get(i).map_or(0.0, |p| p.height * self.zoom)
     }
 
-    /// Top of page `i` in the scroll area.
     #[cfg_attr(not(feature = "typeset"), expect(dead_code, reason = "Lite shows text only, with no page view"))]
     fn page_top(&self, i: usize) -> f32 {
         (0..i).map(|k| self.page_height(k) + GAP).sum::<f32>() + GAP
@@ -461,7 +439,6 @@ impl PdfSurface {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
         let mut out = PanelOut::default();
-        // Wraps on a narrow window rather than hiding its last buttons.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::SNUG;
             ui.label(RichText::new(self.path.file_name()).color(pal.strong));
@@ -570,7 +547,6 @@ impl PdfSurface {
         }
     }
 
-    /// The side list: highlights, the chosen one's comment, detached ones.
     fn side_list(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
         let mut out = PanelOut::default();
         ui.label(RichText::new("HIGHLIGHTS").size(font::CAPTION).color(pal.muted).strong());
@@ -644,8 +620,6 @@ impl PdfSurface {
                         }
                     })
                     .response;
-                // Only a card that isn't open is clickable as a whole, so the
-                // open card's buttons and comment field get their clicks.
                 if !chosen && resp.interact(Sense::click()).clicked() {
                     self.chosen = Some(h.id.clone());
                     self.comment.clone_from(&h.comment);
@@ -675,7 +649,6 @@ impl PdfSurface {
         out
     }
 
-    /// The pages (full edition).
     #[cfg(feature = "typeset")]
     fn pages_view(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
         let avail = ui.available_width();
@@ -685,7 +658,6 @@ impl PdfSurface {
             self.zoom = ((avail - 2.0 * GAP) / maxw).clamp(0.25, 5.0);
         }
         let ppp = ui.ctx().pixels_per_point();
-        // Render at the zoom on screen, in steps of 0.25 so images are reused.
         let key = ((self.zoom * ppp * 4.0).round().clamp(1.0, 24.0) * 25.0) as u32;
         let total_h = self.page_top(self.pages.len());
         let total_w = self.pages.iter().map(|p| p.width * self.zoom).fold(0.0, f32::max) + 2.0 * GAP;
@@ -759,7 +731,6 @@ impl PdfSurface {
                     let [l, t, rr, b] = info.view_rect(q);
                     Rect::from_min_max(r.min + Vec2::new(l, t) * self.zoom, r.min + Vec2::new(rr, b) * self.zoom)
                 };
-                // Highlights.
                 for hl in &self.highlights {
                     if hl.anchor.p as usize != i + 1 {
                         continue;
@@ -781,7 +752,6 @@ impl PdfSurface {
                         }
                     }
                 }
-                // Find hits.
                 for (k, (p, quads)) in self.hits.iter().enumerate() {
                     if *p == i {
                         let c = if k == self.hit {
@@ -794,7 +764,6 @@ impl PdfSurface {
                         }
                     }
                 }
-                // Selection.
                 if let Some((sp, a, b)) = self.selection
                     && sp == i
                     && let Some((t, _)) = self.texts.get(&i)
@@ -803,11 +772,9 @@ impl PdfSurface {
                         painter.rect_filled(to_screen(q), radius::MARK, pal.selection.gamma_multiply(0.7));
                     }
                 }
-                // Links: a hand and the address.
                 if let (Some(p), Some((_, links))) = (pointer, self.texts.get(&i))
                     && r.contains(p)
                 {
-                    // One tip, for the link drawn last, when links overlap.
                     if let Some(l) = links.iter().rev().find(|l| to_screen(l.quad).contains(p)) {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         let tip = match &l.target {
@@ -817,14 +784,12 @@ impl PdfSurface {
                         let _ = resp.clone().on_hover_text_at_pointer(tip);
                     }
                 }
-                // Pointer: select text, draw an area, click links and highlights.
                 if let Some(p) = resp.interact_pointer_pos().filter(|p| r.contains(*p)) {
                     let pdf = {
                         let v = (p - r.min) / self.zoom;
                         info.pdf_point(v.x, v.y)
                     };
                     if resp.drag_started() {
-                        // Start where the button went down, not where the drag was noticed.
                         let start = ui.input(|inp| inp.pointer.press_origin()).filter(|o| r.contains(*o)).map_or(pdf, |o| {
                             let v = (o - r.min) / self.zoom;
                             info.pdf_point(v.x, v.y)
@@ -890,7 +855,6 @@ impl PdfSurface {
             if let Some(c) = current {
                 self.current_page = c;
             }
-            // A small bar over a finished selection.
             if !self.selecting
                 && let Some((page, range, text)) = self.selected_text()
                 && let Some((t, _)) = self.texts.get(&page)
@@ -931,7 +895,6 @@ impl PdfSurface {
                 }
             }
         });
-        // Ctrl+C copies the selection.
         if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
             && let Some((_, _, t)) = self.selected_text()
         {
@@ -939,7 +902,6 @@ impl PdfSurface {
         }
     }
 
-    /// Lite: each page's text, with find.
     #[cfg(not(feature = "typeset"))]
     fn text_view(&mut self, ui: &mut egui::Ui, pal: &Palette, ocr: bool) {
         let Some(all) = &self.all_text else {
@@ -983,7 +945,6 @@ impl PdfSurface {
     }
 }
 
-/// The char of `t` nearest a PDF point (on the same line when there is one).
 #[cfg(feature = "typeset")]
 fn char_at(t: &PageText, p: (f32, f32)) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
@@ -1005,7 +966,6 @@ fn char_at(t: &PageText, p: (f32, f32)) -> Option<usize> {
         } else {
             0.0
         };
-        // Being on the line matters more than being near horizontally.
         let d = dx + dy * 4.0;
         if best.is_none_or(|(b, _)| d < b) {
             best = Some((d, i));
@@ -1026,11 +986,8 @@ impl Surface for PdfSurface {
         self.poll(ws, ui.ctx());
         self.refresh_highlights(ws);
         self.take_jump(ws);
-        // Ctrl+F here finds in the PDF, not in the note behind it.
         if ws.find.open {
             ws.find.open = false;
-            // The note's find bar asked for the focus this frame too; ask
-            // again next frame so the PDF's box keeps it.
             self.find_focus = 2;
         }
         let mut out = PanelOut::default();
@@ -1094,7 +1051,6 @@ mod tests {
         let input =
             || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() };
         let deadline = Instant::now() + Duration::from_secs(30);
-        // Lite shows the text only, so it never asks for one page's text layer.
         let needs_layer = cfg!(feature = "typeset");
         while (s.all_text.is_none() || (needs_layer && s.texts.is_empty())) && Instant::now() < deadline {
             let mut out = ctx.run_ui(input(), |ui| {
@@ -1105,7 +1061,6 @@ mod tests {
         }
         assert_eq!(s.pages.len(), 2);
         assert!(s.all_text.as_ref().unwrap()[0].text().contains("Ropes are balanced"));
-        // Find.
         s.find_query = "balanced trees".into();
         s.send(Req::Find("balanced trees".into()));
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1116,14 +1071,12 @@ mod tests {
         assert_eq!(s.hits.len(), 2, "on both pages");
         #[cfg(feature = "typeset")]
         {
-            // Select "Ropes are" and highlight it.
             s.selection = Some((0, 0, 8));
             s.make_highlight(&mut ws, true);
             let hl = pdf_state::highlights(&ws, &path);
             assert_eq!(hl.len(), 1);
             assert_eq!(hl[0].anchor.t, "Ropes are");
             assert_eq!(s.chosen.as_deref(), Some(hl[0].id.as_str()));
-            // A deep link scrolls to the highlight.
             ws.features.pdf.jump = Some(pdf_state::Jump { path, page: None, annot: Some(hl[0].id.clone()) });
             s.hl_generation = None;
             s.refresh_highlights(&ws);

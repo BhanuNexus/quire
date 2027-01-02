@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The renderer behind [`super::request`]: Typst and the Mermaid renderer
-//! on a worker thread, resvg to pixels, textures cached by recency.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -21,18 +19,13 @@ struct Done {
 
 struct Entry {
     out: Out,
-    /// Texture memory, bytes.
     bytes: usize,
-    /// When it was last asked for (a counter), for least-recently-used eviction.
     used: u64,
 }
 
 pub(crate) struct Typesetter {
     ctx: egui::Context,
     cache: HashMap<u64, Entry>,
-    /// 0.12: diagrams drawn again for a zoom level, by (source hash, scale
-    /// bucket); a few of them, apart from `cache` so zooming never pushes
-    /// the note's other pictures out.
     zoomed: HashMap<u64, Entry>,
     zoomed_bytes: usize,
     clock: u64,
@@ -41,20 +34,12 @@ pub(crate) struct Typesetter {
     done: Receiver<Done>,
 }
 
-/// Biggest picture side in pixels (a huge diagram is scaled down to this).
 const MAX_PIXELS: f32 = 4096.0;
-/// Pictures kept, at most, and the texture memory they may use; past either,
-/// the least recently used go.
 const MAX_CACHED: usize = 600;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
-/// Diagrams kept drawn for a zoom level, at most, and their texture memory.
 const MAX_ZOOMED: usize = 6;
 const MAX_ZOOMED_BYTES: usize = 160 * 1024 * 1024;
 
-/// The scale a zoomed diagram is drawn again at, for `factor` (its size on
-/// screen over its size in points): the next step up, so zooming within a
-/// step reuses one picture. `None` while the ordinary picture (drawn at
-/// 1.5×) is sharp enough.
 pub(crate) fn zoom_bucket(factor: f32) -> Option<f32> {
     const STEPS: [f32; 6] = [2.0, 3.0, 4.0, 6.0, 8.0, 12.0];
     if !factor.is_finite() || factor <= 1.5 {
@@ -82,8 +67,6 @@ fn fontdb() -> Arc<usvg::fontdb::Database> {
     }))
 }
 
-/// Rasterize `svg` at `scale` pixels per point (capped at [`MAX_PIXELS`]).
-/// Returns the image and its size in points.
 fn rasterize(svg: &str, scale: f32) -> Result<(ColorImage, Vec2), String> {
     let opt = usvg::Options { fontdb: fontdb(), font_family: "Inter".into(), ..usvg::Options::default() };
     let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| format!("couldn't read the picture: {e}"))?;
@@ -122,7 +105,6 @@ impl Typesetter {
             .name("quire-typeset".into())
             .spawn(move || {
                 for (key, job, scale) in job_rx {
-                    // A panic in a renderer becomes an error for that one picture.
                     let result = catch_unwind(AssertUnwindSafe(|| run(&job, scale)))
                         .unwrap_or_else(|_| Err("the renderer failed on this input".into()));
                     if done_tx.send(Done { key, result }).is_err() {
@@ -135,7 +117,6 @@ impl Typesetter {
         Self { ctx: ctx.clone(), cache: HashMap::new(), zoomed: HashMap::new(), zoomed_bytes: 0, clock: 0, bytes: 0, jobs, done }
     }
 
-    /// Collect finished pictures. Call once per frame.
     pub(crate) fn poll(&mut self) {
         while let Ok(d) = self.done.try_recv() {
             let (out, bytes) = match d.result {
@@ -146,7 +127,6 @@ impl Typesetter {
                 }
                 Err(e) => (Out::Failed(e), 0),
             };
-            // Only if still wanted (it may have been evicted while rendering).
             if let Some(e) = self.cache.get_mut(&d.key) {
                 self.bytes = self.bytes - e.bytes + bytes;
                 e.out = out;
@@ -161,8 +141,6 @@ impl Typesetter {
         self.evict_zoomed();
     }
 
-    /// Keep at most [`MAX_ZOOMED`] zoomed pictures and [`MAX_ZOOMED_BYTES`]:
-    /// the least recently used go (pending ones stay).
     fn evict_zoomed(&mut self) {
         while self.zoomed.len() > MAX_ZOOMED || self.zoomed_bytes > MAX_ZOOMED_BYTES {
             let oldest = self.zoomed.iter().filter(|(_, e)| !matches!(e.out, Out::Pending)).min_by_key(|(_, e)| e.used).map(|(k, _)| *k);
@@ -173,8 +151,6 @@ impl Typesetter {
         }
     }
 
-    /// A diagram drawn again at `bucket` times its size ([`zoom_bucket`]),
-    /// queued the first time it's asked for.
     pub(crate) fn get_zoomed(&mut self, job: &Job, bucket: f32) -> Out {
         let scale = self.ctx.pixels_per_point().max(1.0) * bucket;
         let key = {
@@ -193,8 +169,6 @@ impl Typesetter {
         Out::Pending
     }
 
-    /// Drop the least recently used pictures until under both limits.
-    /// Pending ones stay (their results are on the way).
     fn evict(&mut self) {
         if self.cache.len() <= MAX_CACHED && self.bytes <= MAX_BYTES {
             return;
@@ -212,7 +186,6 @@ impl Typesetter {
         }
     }
 
-    /// The picture for `job`, queuing it the first time it's asked for.
     pub(crate) fn get(&mut self, job: &Job) -> Out {
         let scale = self.ctx.pixels_per_point().max(1.0) * if matches!(job, Job::Math { .. }) { 1.0 } else { 1.5 };
         let key = {
@@ -237,17 +210,13 @@ fn shared() -> &'static std::sync::Mutex<Option<Typesetter>> {
     SHARED.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// The picture for `job` from the app's one typesetter (editor and preview
-/// share it), collecting anything finished since the last call.
 pub(crate) fn request(ctx: &egui::Context, job: &Job) -> Out {
-    // A panic elsewhere while holding the lock doesn't stop rendering for good.
     let mut slot = shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let t = slot.get_or_insert_with(|| Typesetter::new(ctx));
     t.poll();
     t.get(job)
 }
 
-/// [`Typesetter::get_zoomed`] on the app's one typesetter.
 pub(crate) fn request_zoomed(ctx: &egui::Context, job: &Job, bucket: f32) -> Out {
     let mut slot = shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let t = slot.get_or_insert_with(|| Typesetter::new(ctx));
@@ -268,7 +237,6 @@ mod tests {
         for i in 0..MAX_CACHED + 50 {
             let _ = t.get(&job(i));
         }
-        // Everything still pending stays; once rendered, the oldest go first.
         let start = std::time::Instant::now();
         while t.cache.values().any(|e| matches!(e.out, Out::Pending)) {
             t.poll();
@@ -341,11 +309,9 @@ mod tests {
         let job = Job::Diagram { source: "graph TD\n  A --> B --> C".into(), dark: false };
         let base = wait(&mut t, &job, None);
         let sharp = wait(&mut t, &job, Some(4.0));
-        // The same picture in points, with more pixels.
         assert_eq!(sharp.size, base.size);
         let (bw, sw) = (base.texture.resolution()[0] as f32, sharp.texture.resolution()[0] as f32);
         assert!(sw > bw * 2.4, "{bw} → {sw}");
-        // Many zoom levels of many diagrams: only a few are kept.
         for i in 0..MAX_ZOOMED + 4 {
             let j = Job::Diagram { source: format!("graph TD\n  A{i} --> B"), dark: false };
             let _ = wait(&mut t, &j, Some(2.0));

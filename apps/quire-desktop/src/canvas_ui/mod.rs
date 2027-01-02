@@ -1,19 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The canvas editor (`docs/design/0.9.md` §G.1): a surface for `.canvas` files.
-//!
-//! Pan (scroll, middle or Space drag, the hand tool), zoom (Ctrl+scroll,
-//! pinch; 10 %–400 %), a grid with snap; select, marquee, move, resize,
-//! group; cards are made with a double-click and edited in place; edges are
-//! dragged from a card's side handles; colours, align and distribute, copy
-//! and paste, undo and redo. Text cards show Markdown (Mermaid diagrams in
-//! the full edition); file cards preview notes, images, PDFs and sketches.
-//! Pen, marker, highlighter, eraser and shapes draw into ink sketches (SVG
-//! files shown through file cards). Only what is in view is drawn.
-//!
-//! The file is written in Quire's one-node-per-line form 0.6 s after the
-//! last change and when the surface closes; a change made elsewhere is taken
-//! in, or merged node by node with unsaved changes.
 
 mod ink;
 mod loader;
@@ -43,16 +29,12 @@ use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
 
-/// The grid, in canvas units.
 const GRID: f32 = 20.0;
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 4.0;
-/// Below this zoom, cards show their title only (and no Markdown layout).
 const DETAIL_ZOOM: f32 = 0.45;
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 
-/// The last-resort write (no workspace): over `base` only, and a file that
-/// was deleted outside is put back, as `drawings::save_drawing` does.
 pub(crate) fn write_checked(vault: &Vault, path: &NotePath, base: &str, text: &str) -> bool {
     let wrote = if vault.exists(path) { vault.write_if(path, Some(base), text) } else { vault.write(path, text).map(|()| true) };
     wrote.unwrap_or(false)
@@ -65,7 +47,6 @@ enum Mode {
     Ink(InkTool),
 }
 
-/// What a drag is doing.
 #[derive(Debug, Clone)]
 enum Drag {
     Pan,
@@ -76,7 +57,6 @@ enum Drag {
     Ink { node: String, sketch: NotePath, gesture: Gesture },
 }
 
-/// A card or label being typed in.
 #[derive(Debug, Clone)]
 enum Editing {
     Text { id: String, buf: String, fresh: bool },
@@ -84,10 +64,8 @@ enum Editing {
     EdgeLabel { id: String, buf: String },
 }
 
-/// Where the context menu opened: the canvas point, and the card or edge there.
 type MenuAt = ((f32, f32), Option<String>, Option<String>);
 
-/// One step of undo: the canvas and the sketches it changed, before.
 #[derive(Clone)]
 struct Snapshot {
     canvas: Canvas,
@@ -108,7 +86,6 @@ struct AddPopup {
     at: (f32, f32),
 }
 
-/// Previews of the files cards show.
 #[derive(Default)]
 struct Previews {
     notes: HashMap<NotePath, (Instant, String)>,
@@ -123,15 +100,12 @@ enum PdfThumb {
     Failed,
 }
 
-/// The editor for one `.canvas` file.
 pub(crate) struct CanvasSurface {
     path: NotePath,
     vault: Option<Vault>,
     loaded: bool,
     canvas: Canvas,
-    /// The file couldn't be read as a canvas: shown, never written.
     error: Option<String>,
-    /// The file's text as last read or written (the base for merges).
     disk_text: String,
     disk_gen: u64,
     dirty: bool,
@@ -145,29 +119,21 @@ pub(crate) struct CanvasSurface {
     sel_edge: Option<String>,
     mode: Mode,
     ink: InkSettings,
-    /// The sketch new strokes go to while it stays selected.
     active_sketch: Option<String>,
     drag: Option<Drag>,
     editing: Option<Editing>,
     grid: bool,
     snap: bool,
-    /// Text cards drawn by the note preview's renderer, by node: (key, shapes).
     galleys: HashMap<String, (u64, Arc<text::CardPicture>)>,
-    /// The preview renderer's cache (parsed blocks, link hooks).
     md: egui_commonmark::CommonMarkCache,
     previews: Previews,
     sketches: HashMap<NotePath, SketchEntry>,
     seed: u64,
     add: Option<AddPopup>,
-    /// Where the context menu was opened (canvas point, node or edge).
     menu_at: Option<MenuAt>,
     last_frame_ms: f32,
-    /// To redraw sketch pictures in notes after a save.
     ctx: Option<egui::Context>,
-    /// A save failed and the person was told; cleared by the next one that works.
     save_failed: bool,
-    /// The version changed elsewhere that no copy could be written for: the
-    /// file is not saved over until a copy is (its text is kept here).
     hold: Option<String>,
 }
 
@@ -212,8 +178,6 @@ impl CanvasSurface {
         }
     }
 
-    // ------------------------------------------------------------ file
-
     fn load(&mut self, ws: &Workspace) {
         let Some(vault) = ws.vault().cloned() else { return };
         self.disk_gen = ws.features.canvas.disk_generation(&self.path);
@@ -234,7 +198,6 @@ impl CanvasSurface {
         self.loaded = true;
     }
 
-    /// Take in a change made elsewhere: reload, or merge it with ours.
     fn absorb(&mut self, ws: &mut Workspace) {
         self.disk_gen = ws.features.canvas.disk_generation(&self.path);
         let Some(vault) = self.vault.clone() else { return };
@@ -242,11 +205,9 @@ impl CanvasSurface {
         self.take_in(ws, &vault, theirs);
     }
 
-    /// `theirs`, the text of the file now, taken in: reloaded, or merged
-    /// with unsaved edits here.
     fn take_in(&mut self, ws: &mut Workspace, vault: &Vault, theirs: String) {
         if theirs == self.disk_text {
-            return; // our own write
+            return;
         }
         if !self.dirty {
             match quire_canvas::parse(&theirs) {
@@ -257,21 +218,16 @@ impl CanvasSurface {
                     self.disk_text = theirs;
                     return;
                 }
-                // Nothing here to lose: the "can't be read" page shows, until a later read parses.
                 Err(e) if !self.has_unsaved() => {
                     self.error = Some(e);
                     self.disk_text = theirs;
                     return;
                 }
-                // A sketch of this canvas has unsaved edits: keep theirs like the dirty case.
                 Err(_) => {}
             }
         }
-        // Unsaved changes here and a change there: merge node by node.
         let canon = |t: &str| quire_canvas::parse(t).map(|c| quire_canvas::to_canonical(&c));
         let (Ok(base), Ok(other)) = (canon(&self.disk_text), canon(&theirs)) else {
-            // The next save writes ours over it: keep theirs beside it first.
-            // Unsaved edits stay visible and saveable, whatever the file says.
             self.keep_theirs(ws, vault, &theirs, "changed elsewhere in a form Quire can't read");
             self.disk_text = theirs;
             self.dirty = true;
@@ -286,7 +242,6 @@ impl CanvasSurface {
             self.galleys.clear();
             ws.notify(NoticeLevel::Info, format!("{} was also changed elsewhere; both changes are kept.", self.path.file_name()));
         } else {
-            // Keep ours and put theirs beside it, so nothing is lost.
             self.keep_theirs(ws, vault, &theirs, "was changed elsewhere in the same places");
         }
         self.disk_text = theirs;
@@ -294,9 +249,6 @@ impl CanvasSurface {
         self.last_edit = Instant::now();
     }
 
-    /// Keep the version changed elsewhere before ours is saved over it: in
-    /// version history, and in a copy beside the file. If no copy can be
-    /// written, ours is not saved over theirs until one can be.
     fn keep_theirs(&mut self, ws: &mut Workspace, vault: &Vault, theirs: &str, what: &str) {
         drawings::keep_their_version(ws, vault, &self.path, theirs);
         let name = self.path.file_name().to_string();
@@ -314,29 +266,20 @@ impl CanvasSurface {
         }
     }
 
-    /// Write `text` to a free "(changed elsewhere)" name beside the canvas,
-    /// through the vault's normal write (a locked folder encrypts it). Never
-    /// over an existing file; `None` when it can't be written.
     fn write_copy(&self, vault: &Vault, text: &str) -> Option<NotePath> {
         (1..1000).find_map(|n| {
             let tag = if n == 1 { String::new() } else { format!(" {n}") };
             let p = NotePath::join(self.path.folder(), &format!("{} (changed elsewhere{tag}).canvas", self.path.stem()));
             match vault.write_if(&p, None, text) {
                 Ok(true) => Some(Some(p)),
-                Ok(false) => None, // taken: the next name
+                Ok(false) => None,
                 Err(_) => Some(None),
             }
         })?
     }
 
-    /// Write what isn't written: the canvas and its sketches, each only over
-    /// the text last read or written (a change that landed meanwhile is
-    /// taken in or kept in history, never overwritten), with a history
-    /// version and a nudge to sync. A write that fails keeps the edits and
-    /// tells the person once; the next try comes after the autosave delay.
     fn save(&mut self, ws: &mut Workspace) {
         let Some(vault) = self.vault.clone() else { return };
-        // A file that can't be read, and nothing of ours to save: leave it be.
         if self.error.is_some() && !self.has_unsaved() {
             return;
         }
@@ -367,7 +310,6 @@ impl CanvasSurface {
                     }
                 }
                 Saved::ChangedElsewhere(Some(theirs)) => {
-                    // Their version is in history now; ours is kept and saved next.
                     e.disk_text = theirs;
                     self.last_edit = Instant::now();
                     ws.notify(
@@ -382,10 +324,8 @@ impl CanvasSurface {
                 Saved::Failed(m) => failure = Some(m),
             }
         }
-        // Unchanged content keeps the file as it was written (an Obsidian file stays as is).
         let same = quire_canvas::parse(&self.disk_text).is_ok_and(|c| c == self.canvas);
         if self.hold.is_some() {
-            // Theirs has no copy yet: not saved over (see `keep_theirs`).
         } else if same {
             self.dirty = false;
         } else {
@@ -396,7 +336,6 @@ impl CanvasSurface {
                     self.dirty = false;
                 }
                 Saved::ChangedElsewhere(Some(theirs)) => {
-                    // Merged with ours (or ours kept beside it); saved on the next try.
                     self.take_in(ws, &vault, theirs);
                 }
                 Saved::ChangedElsewhere(None) => failure = Some(format!("{name} can't be read to check it")),
@@ -405,7 +344,6 @@ impl CanvasSurface {
         }
         match failure {
             Some(m) => {
-                // Still dirty: nothing is dropped. Try again after the delay.
                 self.dirty = true;
                 self.last_edit = Instant::now();
                 if !self.save_failed {
@@ -422,13 +360,10 @@ impl CanvasSurface {
         }
     }
 
-    /// Anything not written yet.
     fn has_unsaved(&self) -> bool {
         self.dirty || self.sketches.values().any(|e| e.dirty)
     }
 
-    /// The last resort when there is no workspace (the surface is dropped):
-    /// the same checked writes, without history or a nudge to sync.
     fn save_last_resort(&mut self) {
         let Some(vault) = self.vault.clone() else { return };
         if (self.error.is_some() && !self.has_unsaved()) || self.hold.is_some() {
@@ -451,8 +386,6 @@ impl CanvasSurface {
         }
     }
 
-    /// "Save a copy as…": the canvas (and the sketches with unsaved edits,
-    /// beside it) written to `to`, which must be a name not in use.
     fn save_copy_to(&self, to: &NotePath) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         if vault.exists(to) {
@@ -475,7 +408,6 @@ impl CanvasSurface {
         }
     }
 
-    /// Forget every unsaved edit (the person chose to close without them).
     fn drop_edits(&mut self) {
         self.dirty = false;
         self.hold = None;
@@ -485,7 +417,6 @@ impl CanvasSurface {
         }
     }
 
-    /// Before a change: remember the canvas (and these sketches) for Undo.
     fn checkpoint(&mut self, sketches: &[NotePath]) {
         let sk = sketches.iter().filter_map(|p| self.sketches.get(p).map(|e| (p.clone(), e.sketch.clone()))).collect();
         self.undo.push(Snapshot { canvas: self.canvas.clone(), sketches: sk });
@@ -525,8 +456,6 @@ impl CanvasSurface {
         self.canvas.new_id(&mut self.seed)
     }
 
-    // ------------------------------------------------------------ view
-
     fn to_screen(&self, rect: Rect, p: (f32, f32)) -> Pos2 {
         rect.min + (Vec2::new(p.0, p.1) - self.offset) * self.zoom
     }
@@ -559,9 +488,6 @@ impl CanvasSurface {
         if self.snap { geom::snap(v, GRID) } else { v }
     }
 
-    // ------------------------------------------------------------ sketches
-
-    /// A sketch file's content (read once, then kept).
     fn sketch_for(&mut self, ws: &Workspace, file: &str) -> Option<&mut SketchEntry> {
         let path = NotePath::new(file);
         let generation = ws.features.canvas.disk_generation(&path);
@@ -584,7 +510,6 @@ impl CanvasSurface {
         n.node_kind() == NodeKind::File && n.file.as_deref().is_some_and(|f| f.to_ascii_lowercase().ends_with(".svg"))
     }
 
-    /// A new sketch file and its card at `at`.
     fn new_sketch(&mut self, at: (f32, f32)) -> Option<(String, NotePath)> {
         let vault = self.vault.clone()?;
         let folder = vault.config.attachments_folder.clone();
@@ -600,12 +525,10 @@ impl CanvasSurface {
         Some((id, path))
     }
 
-    /// The scale from a sketch's units to canvas units (its card's size).
     fn sketch_scale(n: &Node, s: &Sketch) -> f32 {
         (n.width as f32 / s.width.max(1.0)).min(n.height as f32 / s.height.max(1.0)).max(1e-3)
     }
 
-    /// After drawing: the card hugs the drawing.
     fn fit_sketch(&mut self, node: &str, path: &NotePath) {
         let Some(e) = self.sketches.get_mut(path) else { return };
         let Some(n) = self.canvas.node_mut(node) else { return };
@@ -620,8 +543,6 @@ impl CanvasSurface {
         n.height = ((e.sketch.height * scale).round() as i64).max(8);
         e.dirty = true;
     }
-
-    // ------------------------------------------------------------ editing
 
     fn selected_indices(&self) -> Vec<usize> {
         self.sel.iter().filter_map(|id| self.canvas.node_index(id)).collect()
@@ -665,7 +586,6 @@ impl CanvasSurface {
         let mut g = Node::new(&id, NodeKind::Group, 0, 0, 1, 1);
         g.set_rect(b.expand(30.0));
         g.label = Some("Group".into());
-        // Groups sit behind what they hold.
         let at = idx.iter().copied().min().unwrap_or(0);
         self.canvas.nodes.insert(at, g);
         self.sel = vec![id.clone()];
@@ -703,7 +623,6 @@ impl CanvasSurface {
         };
     }
 
-    /// The selection as JSON Canvas text (for the clipboard).
     fn copy_text(&self) -> Option<String> {
         if self.sel.is_empty() {
             return None;
@@ -714,7 +633,6 @@ impl CanvasSurface {
         Some(quire_canvas::to_canonical(&Canvas { nodes, edges, ..Canvas::default() }))
     }
 
-    /// Paste canvas JSON (new ids, placed at `at`), a link, or text as a card.
     fn paste(&mut self, text: &str, at: (f32, f32)) {
         let t = text.trim();
         if t.is_empty() {
@@ -786,14 +704,12 @@ impl CanvasSurface {
         self.sel = vec![id];
     }
 
-    /// Commit what is being typed.
     fn finish_editing(&mut self) {
         let Some(e) = self.editing.take() else { return };
         match e {
             Editing::Text { id, buf, fresh } => {
                 let old = self.canvas.node(&id).and_then(|n| n.text.clone()).unwrap_or_default();
                 if buf.trim().is_empty() && fresh {
-                    // An empty new card goes away (and so does its undo step).
                     self.canvas.remove_node(&id);
                     self.undo.pop();
                     self.sel.clear();
@@ -828,7 +744,6 @@ impl CanvasSurface {
         }
     }
 
-    /// Open what a card points at.
     fn open_card(&self, ws: &mut Workspace, ctx: &egui::Context, id: &str) -> bool {
         let Some(n) = self.canvas.node(id) else { return false };
         match n.node_kind() {
@@ -857,8 +772,6 @@ impl CanvasSurface {
         }
     }
 
-    // ------------------------------------------------------------ drawing
-
     fn node_colors(n: Option<&str>, pal: &Palette) -> (Color32, Color32) {
         match n.and_then(Color::parse) {
             Some(c) => {
@@ -870,8 +783,6 @@ impl CanvasSurface {
         }
     }
 
-    /// A text card as the note preview draws it (0.10), laid out once per
-    /// text, width, zoom and theme; later frames only move the shapes.
     fn card_shapes(&mut self, ui: &egui::Ui, ws: &Workspace, n: &Node, width: f32, pal: &Palette) -> Arc<text::CardPicture> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -890,8 +801,6 @@ impl CanvasSurface {
         let md = quire_app::markdown::render::for_preview(src, &|t| ws.attachment_path(t).map(|p| format!("file://{}", p.display())));
         let picture = Arc::new(text::render_markdown(ui, &mut self.md, &md, width, self.zoom, &n.id));
         if ui.ctx().will_discard() || !picture.complete {
-            // A table measured itself this pass, or math is still being
-            // typeset (the typesetter repaints when it's done): draw again.
             return picture;
         }
         if self.galleys.len() > self.canvas.nodes.len() * 2 + 64 {
@@ -901,8 +810,6 @@ impl CanvasSurface {
         picture
     }
 
-    /// 0.11: the link under `p` (screen) in a text card, if there is one:
-    /// its URL (`quire://note/…` for a wikilink).
     fn link_at(&self, rect: Rect, p: Pos2) -> Option<String> {
         if self.zoom < DETAIL_ZOOM {
             return None;
@@ -919,7 +826,6 @@ impl CanvasSurface {
         pic.links.iter().find(|l| l.rect.translate(inner.min.to_vec2()).expand(2.0).contains(p)).map(|l| l.url.clone())
     }
 
-    /// Open a card's link: a note in Quire, a web page in the browser.
     fn follow_link(ws: &mut Workspace, ctx: &egui::Context, url: &str) -> bool {
         if let Some((target, heading)) = quire_app::markdown::render::parse_note_url(url) {
             return ws.open_link(&target, heading.as_deref()).is_some();
@@ -981,7 +887,6 @@ impl CanvasSurface {
     }
 
     fn paint_grid(&self, painter: &egui::Painter, rect: Rect, pal: &Palette) {
-        // Dots at least 12 points apart: 20, 100 or 500 units.
         let step =
             [1.0, 5.0, 25.0, 125.0].into_iter().map(|k| GRID * k * self.zoom).find(|s| *s >= 12.0).unwrap_or(GRID * 125.0 * self.zoom);
         let dot = if pal.dark { pal.faint.gamma_multiply(0.35) } else { pal.faint.gamma_multiply(0.6) };
@@ -1131,7 +1036,6 @@ impl CanvasSurface {
                 }
             }
         } else {
-            // Far out: just the title, so a thousand cards stay quick.
             if r.height() > 10.0 && r.width() > 20.0 {
                 let size = (r.height() * 0.25).clamp(6.0, 14.0);
                 clip.text(r.left_top() + Vec2::new(4.0, 3.0), Align2::LEFT_TOP, n.title(), FontId::proportional(size), pal.muted);
@@ -1153,7 +1057,6 @@ impl CanvasSurface {
         }
     }
 
-    /// A Mermaid card (full edition); false when it isn't drawn (Lite, or still rendering).
     fn paint_diagram(&self, ui: &egui::Ui, painter: &egui::Painter, inner: Rect, src: &str, pal: &Palette) -> bool {
         if !crate::typeset_ui::AVAILABLE {
             return false;
@@ -1216,7 +1119,6 @@ impl CanvasSurface {
         );
         let body = Rect::from_min_max(inner.min + Vec2::new(0.0, title_h), inner.max);
         match ext.as_str() {
-            // 0.10: an Excalidraw drawing as its picture.
             _ if quire_canvas::excalidraw::is_drawing(path.as_str()) => {
                 if let Some(abs) = ws.vault().and_then(|v| v.storage().absolute(&path)) {
                     egui::Image::new(format!("file://{}", abs.display())).maintain_aspect_ratio(true).paint_at(ui, body);
@@ -1249,11 +1151,7 @@ impl CanvasSurface {
         }
     }
 
-    // ------------------------------------------------------------ toolbar
-
     fn toolbar(&mut self, ui: &mut egui::Ui, rect_hint: Option<Rect>, pal: &Palette) {
-        // One row (two on a narrow window): card tools give way to the ink
-        // options while drawing.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::TIGHT;
             for (m, icon, tip) in [(Mode::Select, "⬉", "Select (V)"), (Mode::Hand, "✋", "Move the view (H, or hold Space)")] {
@@ -1417,9 +1315,6 @@ impl CanvasSurface {
         }
     }
 
-    // ------------------------------------------------------------ input
-
-    /// Which side handle of a node is under `p` (screen), if any.
     fn side_handle_at(&self, rect: Rect, n: &Node, p: Pos2) -> Option<Side> {
         let r = n.rect();
         Side::ALL.into_iter().find(|s| {
@@ -1516,7 +1411,6 @@ impl CanvasSurface {
         };
     }
 
-    /// The text editor over the card being edited.
     fn editor(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
         let Some(ed) = &mut self.editing else { return };
         let z = self.zoom;
@@ -1557,8 +1451,6 @@ impl CanvasSurface {
         }
     }
 
-    // ------------------------------------------------------------ the frame
-
     fn canvas_area(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
         let mut out = PanelOut::default();
         let avail = ui.available_rect_before_wrap();
@@ -1575,7 +1467,6 @@ impl CanvasSurface {
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
         let space = ui.input(|i| i.key_down(Key::Space)) && self.editing.is_none();
 
-        // View: scroll pans, Ctrl+scroll or a pinch zooms around the pointer.
         if let Some(p) = pointer
             && self.add.is_none()
         {
@@ -1587,7 +1478,6 @@ impl CanvasSurface {
             }
         }
 
-        // What is in view.
         let view = {
             let a = self.to_canvas(rect, rect.min);
             let b = self.to_canvas(rect, rect.max);
@@ -1595,7 +1485,6 @@ impl CanvasSurface {
         };
         let visible: Vec<usize> = (0..self.canvas.nodes.len()).filter(|i| view.intersects(self.canvas.nodes[*i].rect())).collect();
 
-        // Groups first (they're backgrounds), then edges, then cards.
         let (groups, cards): (Vec<usize>, Vec<usize>) = visible.iter().partition(|i| self.canvas.nodes[**i].kind == "group");
         for i in groups {
             self.paint_node(ui, &painter, ws, rect, i, pal);
@@ -1612,7 +1501,6 @@ impl CanvasSurface {
 
         let canvas_p = pointer.map(|p| self.to_canvas(rect, p));
         let hovered_node = canvas_p.and_then(|p| geom::node_at(&self.canvas, p, false));
-        // 0.11: links in cards are clickable: the hand, and where it goes.
         if self.mode == Mode::Select
             && self.drag.is_none()
             && let Some(p) = pointer
@@ -1630,7 +1518,6 @@ impl CanvasSurface {
                 .show(|ui| ui.label(format!("Open {shown}")));
         }
 
-        // Side handles to start a connection, on the card under the pointer.
         if self.mode == Mode::Select
             && self.drag.is_none()
             && self.editing.is_none()
@@ -1645,7 +1532,6 @@ impl CanvasSurface {
             }
         }
 
-        // ---- pointer
         let mods = ui.input(|i| i.modifiers);
         if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
             resp.request_focus();
@@ -1678,7 +1564,6 @@ impl CanvasSurface {
             && let Some(cp) = canvas_p
             && self.mode == Mode::Select
         {
-            // A group's label edits the label; its empty inside makes a card there.
             let hit = geom::node_at(&self.canvas, cp, false).filter(|i| {
                 let n = &self.canvas.nodes[*i];
                 n.kind != "group" || !n.rect().contains(cp)
@@ -1707,7 +1592,6 @@ impl CanvasSurface {
             && !mods.command
             && let Some(url) = pointer.and_then(|p| self.link_at(rect, p))
         {
-            // 0.11: a link in a card opens (a note here, a web page in the browser).
             self.finish_editing();
             out.jumped |= Self::follow_link(ws, ui.ctx(), &url);
         } else if resp.clicked()
@@ -1760,7 +1644,6 @@ impl CanvasSurface {
             self.menu_at = None;
         }
 
-        // ---- overlays on the canvas
         match &self.drag {
             Some(Drag::Marquee { start, .. }) => {
                 if let Some(p) = pointer {
@@ -1782,7 +1665,6 @@ impl CanvasSurface {
                 }
             }
             Some(Drag::Ink { node, gesture, .. }) if self.canvas.node(node).is_some_and(|n| n.width <= 1) => {
-                // A new sketch's first stroke: draw in canvas units.
                 let n = self.canvas.node(node).cloned();
                 if let Some(n) = n {
                     gesture.paint(&painter, Place { origin: self.to_screen(rect, (n.x as f32, n.y as f32)), scale: self.zoom }, pal);
@@ -1799,7 +1681,6 @@ impl CanvasSurface {
                 pal.muted,
             );
         }
-        // Cursor.
         if pointer.is_some() {
             let icon = match (&self.drag, self.mode) {
                 (Some(Drag::Pan), _) => CursorIcon::Grabbing,
@@ -1909,7 +1790,6 @@ impl CanvasSurface {
     }
 
     fn begin_select_drag(&mut self, rect: Rect, p: Pos2, cp: (f32, f32), shift: bool) -> Drag {
-        // Resize handle of the one selected card.
         if self.sel.len() == 1
             && let Some(n) = self.canvas.node(&self.sel[0])
             && self.screen_rect(rect, n.rect()).right_bottom().distance(p) < 9.0
@@ -1919,7 +1799,6 @@ impl CanvasSurface {
             self.checkpoint(&[]);
             return d;
         }
-        // A side handle: connect.
         let candidates: Vec<usize> =
             geom::node_at(&self.canvas, cp, false).into_iter().chain(self.sel.first().and_then(|id| self.canvas.node_index(id))).collect();
         for i in candidates {
@@ -1940,7 +1819,6 @@ impl CanvasSurface {
                 }
             }
             self.sel_edge = None;
-            // Moving a group moves what is inside it.
             let mut ids: Vec<String> = self.sel.clone();
             for g in self.selected_indices() {
                 if self.canvas.nodes[g].kind == "group" {
@@ -1964,7 +1842,6 @@ impl CanvasSurface {
     }
 
     fn begin_ink(&mut self, ws: &Workspace, tool: InkTool, cp: (f32, f32), pressure: f32) -> Option<Drag> {
-        // The sketch under the pointer, else the one drawn in last if near, else a new one.
         let under = self
             .canvas
             .nodes
@@ -1980,7 +1857,6 @@ impl CanvasSurface {
             .map(|n| (n.id.clone(), n.file.clone().unwrap_or_default()));
         let target = under.or(near_active);
         if tool == InkTool::Eraser {
-            // The eraser works on whatever sketch it touches.
             let (id, file) = target?;
             let path = NotePath::new(&file);
             self.sketch_for(ws, &file)?;
@@ -2000,7 +1876,6 @@ impl CanvasSurface {
         } else {
             self.checkpoint(&[]);
             let (id, path) = self.new_sketch(cp)?;
-            // Undo of a new sketch removes its card; the file stays empty until saved.
             (id, path)
         };
         self.active_sketch = Some(id.clone());
@@ -2025,7 +1900,6 @@ impl CanvasSurface {
                     self.checkpoint(&[]);
                 }
                 let (dx, dy) = (cp.0 - start.0, cp.1 - start.1);
-                // Snap the first card's corner; the others keep their offsets.
                 let (sdx, sdy) = origins.first().map_or((dx, dy), |(_, x, y)| {
                     let nx = if snap { geom::snap(*x as f32 + dx, GRID) } else { *x as f32 + dx };
                     let ny = if snap { geom::snap(*y as f32 + dy, GRID) } else { *y as f32 + dy };
@@ -2097,7 +1971,6 @@ impl CanvasSurface {
             Some(Drag::Connect { from, side, to }) => {
                 if let Some(i) = geom::node_at(&self.canvas, to, false).filter(|i| self.canvas.nodes[*i].id != from) {
                     let target = self.canvas.nodes[i].clone();
-                    // The side of the target nearest the pointer.
                     let to_side = Side::ALL
                         .into_iter()
                         .min_by(|a, b| {
@@ -2115,7 +1988,6 @@ impl CanvasSurface {
                     e.to_side = Some(to_side.name().into());
                     self.canvas.edges.push(e);
                 } else if geom::node_at(&self.canvas, to, false).is_none() {
-                    // Dropped on empty canvas: a new card there, connected.
                     self.checkpoint(&[]);
                     let id = self.new_id();
                     let mut n = Node::new(&id, NodeKind::Text, (to.0 - 125.0) as i64, (to.1 - 30.0) as i64, 250, 60);
@@ -2143,7 +2015,6 @@ impl CanvasSurface {
                     self.fit_sketch(&node, &sketch);
                     self.touch();
                 } else if gesture.tool != InkTool::Eraser {
-                    // Nothing drawn: drop an empty new sketch again.
                     if self.sketches.get(&sketch).is_some_and(|e| e.sketch.items.is_empty()) {
                         self.canvas.remove_node(&node);
                         self.sketches.remove(&sketch);
@@ -2178,8 +2049,6 @@ impl Surface for CanvasSurface {
         if !self.loaded {
             return;
         }
-        // Another tab is shown: changes elsewhere are taken in and edits
-        // are saved here, as when shown.
         self.finish_editing();
         if ws.features.canvas.disk_generation(&self.path) != self.disk_gen {
             self.absorb(ws);
@@ -2187,7 +2056,6 @@ impl Surface for CanvasSurface {
         if self.has_unsaved() && (!self.save_failed || self.last_edit.elapsed() >= SAVE_AFTER) {
             self.save(ws);
         }
-        // A failed save is tried again without waiting for input.
         if self.has_unsaved()
             && self.save_failed
             && let Some(ctx) = &self.ctx
@@ -2259,8 +2127,6 @@ impl Surface for CanvasSurface {
     }
 }
 
-/// `docs/design/0.9.md` §9: a 1,000-card canvas, drawn without a window; the time of each pan
-/// frame at three zoom levels, in ms (the test below and `QUIRE_BENCH=canvas`).
 #[cfg(any(test, feature = "bench"))]
 pub(crate) fn bench_thousand_cards() -> Vec<f64> {
     let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2334,7 +2200,6 @@ mod tests {
         crate::theme::install_fonts(&ctx);
         frame(&ctx, &mut s, &mut ws, raw());
         assert_eq!(s.canvas.nodes.len(), 1);
-        // Opening and looking never rewrites the file.
         s.save(&mut ws);
         assert_eq!(ws.vault().unwrap().read(&"B.canvas".into()).unwrap(), src);
         s.add_text_card((300.0, 0.0));
@@ -2377,14 +2242,12 @@ mod tests {
         assert_eq!(s.canvas.nodes.iter().filter(|n| n.kind == "group").count(), 1);
         s.finish_editing();
         s.save(&mut ws);
-        // A change made elsewhere while there are no unsaved edits: taken in.
         let mut other = quire_canvas::parse(&ws.vault().unwrap().read(&"C.canvas".into()).unwrap()).unwrap();
         other.nodes[0].text = Some("changed elsewhere".into());
         ws.vault().unwrap().storage().write_atomic(&"C.canvas".into(), &quire_canvas::to_canonical(&other)).unwrap();
         ws.features.canvas.disk_changes.insert("C.canvas".into(), 1);
         frame(&ctx, &mut s, &mut ws, raw());
         assert!(s.canvas.nodes.iter().any(|n| n.text.as_deref() == Some("changed elsewhere")));
-        // With unsaved edits: merged node by node.
         let last = s.canvas.nodes.last().unwrap().id.clone();
         s.canvas.node_mut(&last).unwrap().x += 100;
         s.touch();
@@ -2395,8 +2258,6 @@ mod tests {
         ws.features.canvas.disk_changes.insert("C.canvas".into(), 2);
         s.absorb(&mut ws);
         assert!(s.canvas.nodes.iter().any(|n| n.url.as_deref() == Some("https://quire.app")), "their change");
-        // A version Quire can't read, while there are unsaved edits: kept beside
-        // ours before ours is saved over it.
         let n = s.canvas.nodes[0].id.clone();
         s.canvas.node_mut(&n).unwrap().x += 5;
         s.touch();
@@ -2437,7 +2298,6 @@ mod tests {
 
     const TWO: &str = "{\n\t\"nodes\":[\n\t\t{\"id\":\"a\",\"type\":\"text\",\"text\":\"A\",\"x\":0,\"y\":0,\"width\":250,\"height\":60},\n\t\t{\"id\":\"b\",\"type\":\"text\",\"text\":\"B\",\"x\":300,\"y\":0,\"width\":250,\"height\":60}\n\t],\n\t\"edges\":[]\n}";
 
-    /// A folder removed when dropped.
     struct TempDir(std::path::PathBuf);
 
     impl TempDir {
@@ -2469,7 +2329,6 @@ mod tests {
         s
     }
 
-    /// 0.13.2: a save that fails keeps the edits, and says so.
     #[test]
     fn a_failed_save_keeps_the_edits_and_tells_the_person() {
         let dir = TempDir::new();
@@ -2478,7 +2337,6 @@ mod tests {
         let mut s = shown(&mut ws, "F.canvas", TWO);
         s.canvas.node_mut("a").unwrap().x += 40;
         s.touch();
-        // The file's place is taken by a folder: nothing can be written there.
         std::fs::remove_file(dir.path().join("F.canvas")).unwrap();
         std::fs::create_dir_all(dir.path().join("F.canvas")).unwrap();
         s.save(&mut ws);
@@ -2491,7 +2349,6 @@ mod tests {
         let told = ws.notices(Duration::from_mins(1)).count();
         s.save(&mut ws);
         assert_eq!(ws.notices(Duration::from_mins(1)).count(), told, "told once, not on every try");
-        // The problem goes away: the same edit is written.
         std::fs::remove_dir(dir.path().join("F.canvas")).unwrap();
         std::fs::write(dir.path().join("F.canvas"), TWO).unwrap();
         s.save(&mut ws);
@@ -2499,8 +2356,6 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join("F.canvas")).unwrap().contains("\"x\":40"));
     }
 
-    /// 0.13.2: a change that landed before the watcher reported it isn't
-    /// overwritten; the next save has both.
     #[test]
     fn a_save_never_overwrites_a_change_made_elsewhere() {
         let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2508,7 +2363,6 @@ mod tests {
         let mut s = shown(&mut ws, "G.canvas", TWO);
         s.canvas.node_mut("a").unwrap().x += 40;
         s.touch();
-        // Another device's change, written but not yet reported (no generation bump).
         let theirs = TWO.replace("\"text\":\"B\"", "\"text\":\"B (theirs)\"");
         ws.vault().unwrap().storage().write_atomic(&"G.canvas".into(), &theirs).unwrap();
         s.save(&mut ws);
@@ -2525,8 +2379,6 @@ mod tests {
         assert!(versions.iter().any(|v| vault.read_snapshot(v).is_ok_and(|t| t == theirs)), "their version is in history");
     }
 
-    /// 0.13.2: edits are saved while another tab is shown, and when the tab
-    /// closes, with a history version.
     #[test]
     fn edits_are_saved_when_the_tab_is_hidden_or_closed() {
         let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2551,8 +2403,6 @@ mod tests {
         s.touch();
     }
 
-    /// 0.13.2 (U-M3): a canvas saves into the vault it was opened from, not
-    /// into whichever vault is open now.
     #[test]
     fn a_canvas_saves_into_its_own_vault_after_a_vault_switch() {
         let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2567,8 +2417,6 @@ mod tests {
         assert!(!ws.vault().unwrap().exists(&"Board.canvas".into()), "nothing was written into the other vault");
     }
 
-    /// 0.13.2 (U-H1): what couldn't be written is still reported as unsaved
-    /// after the surfaces were closed, so quitting can ask.
     #[test]
     fn unsaved_canvases_are_listed_after_a_failed_close() {
         let dir = TempDir::new();
@@ -2582,12 +2430,9 @@ mod tests {
         surfaces.open(Box::new(s));
         surfaces.close_all(&mut ws);
         assert_eq!(surfaces.unsaved_titles(), vec!["Q.canvas".to_string()]);
-        // The notice doesn't promise more than is true.
         assert!(ws.notices(Duration::from_mins(1)).any(|n| n.text.contains("quitting asks you first")));
     }
 
-    /// 0.13.2 (U-M1): an unreadable outside change never hides or blocks
-    /// unsaved edits, and the error clears when a later read parses.
     #[test]
     fn an_unreadable_outside_change_leaves_the_edits_visible_and_saveable() {
         let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2603,13 +2448,11 @@ mod tests {
         s.save(&mut ws);
         assert!(!s.has_unsaved());
         assert!(ws.vault().unwrap().read(&"U.canvas".into()).unwrap().contains("\"x\":9"));
-        // With only a sketch unsaved, the same.
         let mut t = shown(&mut ws, "V.canvas", TWO);
         t.sketches.insert("s.svg".into(), SketchEntry { sketch: Sketch::default(), disk_text: String::new(), disk_gen: 0, dirty: true });
         ws.vault().unwrap().write(&"V.canvas".into(), odd).unwrap();
         t.absorb(&mut ws);
         assert!(t.error.is_none() && t.has_unsaved());
-        // Nothing unsaved and unreadable: the error page, until a later read parses.
         let mut u = shown(&mut ws, "W.canvas", TWO);
         ws.vault().unwrap().write(&"W.canvas".into(), odd).unwrap();
         u.absorb(&mut ws);
@@ -2619,21 +2462,16 @@ mod tests {
         assert!(u.error.is_none(), "cleared once the file parses");
     }
 
-    /// 0.13.2 (U-M2): when no copy of their version can be written, ours is
-    /// not saved over it, their version is in history, and no existing file
-    /// is overwritten.
     #[test]
     fn a_conflict_without_a_copy_does_not_save_over_their_version() {
         let dir = TempDir::new();
         let mut ws = Workspace::new(quire_app::Settings::default());
         ws.attach_vault(Vault::open_local(dir.path()).unwrap());
         let mut s = shown(&mut ws, "M.canvas", TWO);
-        // Every numbered name is taken.
         std::fs::write(dir.path().join("M (changed elsewhere).canvas"), "taken").unwrap();
         for n in 2..1000 {
             std::fs::write(dir.path().join(format!("M (changed elsewhere {n}).canvas")), "taken").unwrap();
         }
-        // Both sides change card "a".
         s.canvas.node_mut("a").unwrap().text = Some("ours".into());
         s.touch();
         let theirs = TWO.replace("\"text\":\"A\"", "\"text\":\"theirs\"");
@@ -2654,7 +2492,6 @@ mod tests {
             vault.history(&"M.canvas".into()).iter().any(|v| vault.read_snapshot(v).is_ok_and(|t| t == theirs)),
             "theirs is in history"
         );
-        // A name frees up: the copy is written and ours is saved.
         std::fs::remove_file(dir.path().join("M (changed elsewhere 7).canvas")).unwrap();
         s.save(&mut ws);
         assert!(s.hold.is_none() && !s.dirty);
@@ -2662,7 +2499,6 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join("M.canvas")).unwrap().contains("ours"));
     }
 
-    /// 0.13.2 (U-L1): the last-resort write puts back a file deleted outside.
     #[test]
     fn the_last_resort_write_puts_back_a_deleted_canvas() {
         let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2674,8 +2510,6 @@ mod tests {
         assert!(ws.vault().unwrap().read(&"D.canvas".into()).unwrap().contains("\"x\":3"));
     }
 
-    /// 0.13.2 (U-L2): "Save a copy as…" writes the edits to a new name and
-    /// refuses a name in use.
     #[test]
     fn a_stuck_canvas_can_be_saved_as_a_copy() {
         let mut ws = Workspace::new(quire_app::Settings::default());
@@ -2689,8 +2523,6 @@ mod tests {
         assert!(!s.has_unsaved());
     }
 
-    /// 0.10: text cards are drawn by the note preview's renderer, laid out
-    /// once and moved after that.
     #[test]
     fn text_cards_use_the_preview_renderer() {
         fn texts(s: &egui::Shape, out: &mut String) {
@@ -2718,14 +2550,11 @@ mod tests {
             assert!(all.contains(want), "{want:?} in {all:?}");
         }
         assert!(!all.contains("[[") && !all.contains("> [!tip]"), "rendered, not source: {all:?}");
-        // A pan doesn't lay the card out again.
         s.offset += Vec2::new(40.0, 10.0);
         frame(&ctx, &mut s, &mut ws, raw());
         assert!(Arc::ptr_eq(&shapes, &s.galleys["t"].1));
     }
 
-    /// `docs/design/0.9.md` §9: a 1,000-card canvas draws within budget (release: ≤ 8 ms; this
-    /// dev build of our code is slower, so the bound here is loose).
     #[test]
     fn a_thousand_cards_draw_quickly() {
         let mut times = bench_thousand_cards();
