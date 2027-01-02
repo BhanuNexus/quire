@@ -13,6 +13,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
 - **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.
 - **Flashcards:** when an edited card's review history can't be saved, Quire says so and tries again, instead of treating the card as new after the next start.
+- **Wiki:** lines for `wiki/log.md` and updates of `wiki/index.md` that can't be written are now said once and tried again, not lost.
 
 ## [0.14.0] - 2027-01-02
 

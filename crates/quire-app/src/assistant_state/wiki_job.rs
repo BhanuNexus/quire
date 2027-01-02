@@ -61,13 +61,22 @@ pub(crate) struct WikiJob {
     /// Entries already handled at exactly `seen_until` (several can share a millisecond).
     seen_at_edge: BTreeSet<String>,
     runs: BTreeMap<String, RunSeen>,
+    /// Log lines not written yet.
+    lines: Vec<String>,
 }
 
 impl WikiJob {
     pub(crate) fn new(device: String) -> (Self, Handle) {
         let shared = Arc::new(Shared::default());
         (
-            Self { shared: Arc::clone(&shared), device, seen_until: None, seen_at_edge: BTreeSet::new(), runs: BTreeMap::new() },
+            Self {
+                shared: Arc::clone(&shared),
+                device,
+                seen_until: None,
+                seen_at_edge: BTreeSet::new(),
+                runs: BTreeMap::new(),
+                lines: Vec::new(),
+            },
             Handle(shared),
         )
     }
@@ -96,7 +105,10 @@ impl WikiJob {
         let old = cx.vault.read(&path).ok();
         if let Some(next) = wiki::regenerate(old.as_deref(), &pages, &all) {
             let change = if old.is_some() { Change::Edit { path, new_text: next } } else { Change::Create { path, text: next } };
-            let _ = cx.agent.submit(&Actor::job("index", &self.device), ChangeSet::one(change).titled("Update the wiki index"));
+            if let Err(e) = cx.agent.submit(&Actor::job("index", &self.device), ChangeSet::one(change).titled("Update the wiki index")) {
+                not_written(cx, wiki::INDEX, &e);
+                self.shared.dirty_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Instant::now);
+            }
         }
     }
 
@@ -153,11 +165,16 @@ impl WikiJob {
                 r.paths.insert(path);
             }
         }
-        let mut lines = Vec::new();
         let at = crate::local_time_fmt(now);
         for (from, paths) in accepted.into_values() {
             let n = paths.len();
-            lines.push(wiki::log_line(&at, "accepted", &format!("{n} suggestion{} from {from}", if n == 1 { "" } else { "s" }), "", None));
+            self.lines.push(wiki::log_line(
+                &at,
+                "accepted",
+                &format!("{n} suggestion{} from {from}", if n == 1 { "" } else { "s" }),
+                "",
+                None,
+            ));
         }
         let done: Vec<String> = self.runs.iter().filter(|(_, r)| now - r.last >= RUN_QUIET_MS).map(|(k, _)| k.clone()).collect();
         for k in done {
@@ -166,21 +183,35 @@ impl WikiJob {
                 continue;
             }
             let n = r.paths.len();
-            lines.push(wiki::log_line(&at, "agent run", &format!("{n} page{} changed", if n == 1 { "" } else { "s" }), &r.label, Some(&k)));
+            self.lines.push(wiki::log_line(
+                &at,
+                "agent run",
+                &format!("{n} page{} changed", if n == 1 { "" } else { "s" }),
+                &r.label,
+                Some(&k),
+            ));
         }
-        if lines.is_empty() {
+        if self.lines.is_empty() {
             return;
         }
         let path = NotePath::from(wiki::LOG);
         let old = cx.vault.read(&path).ok();
         let mut text = old.clone();
-        for l in &lines {
+        for l in &self.lines {
             text = Some(wiki::append_log(text.as_deref(), l));
         }
         let Some(text) = text else { return };
         let change = if old.is_some() { Change::Edit { path, new_text: text } } else { Change::Create { path, text } };
-        let _ = cx.agent.submit(&Actor::job("log", &self.device), ChangeSet::one(change).titled("Add to the wiki log"));
+        match cx.agent.submit(&Actor::job("log", &self.device), ChangeSet::one(change).titled("Add to the wiki log")) {
+            Ok(_) => self.lines.clear(),
+            Err(e) => not_written(cx, wiki::LOG, &e),
+        }
     }
+}
+
+/// The job tries again; the person is told once.
+fn not_written(cx: &JobCx, page: &str, e: &dyn std::fmt::Display) {
+    cx.vault.tell_once(&NotePath::from(page), || format!("Quire couldn't update {page}: {e}. It tries again while it is open."));
 }
 
 impl Job for WikiJob {
@@ -251,5 +282,24 @@ mod tests {
         job.step(&cx);
         let log = cx.vault.read(&wiki::LOG.into()).unwrap();
         assert!(log.contains("· agent run · 1 page changed · Claude Code (run "), "{log}");
+    }
+
+    #[test]
+    fn a_wiki_log_that_cant_be_written_is_told_and_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder stands where the log goes.
+        let in_the_way = dir.path().join(wiki::LOG);
+        std::fs::create_dir_all(&in_the_way).unwrap();
+        let mut ws = Workspace::new(Settings::default());
+        ws.open_vault(dir.path()).unwrap();
+        let cx = cx(&ws);
+        let (mut job, _h) = WikiJob::new("d_test".into());
+        job.lines.push("- one run".into());
+        job.step(&cx);
+        assert!(cx.vault.take_history_trouble().is_some_and(|t| t.contains("couldn't update wiki/log.md")));
+        std::fs::remove_dir(&in_the_way).unwrap();
+        job.step(&cx);
+        job.step(&cx);
+        assert_eq!(cx.vault.read(&wiki::LOG.into()).unwrap().matches("- one run").count(), 1);
     }
 }
