@@ -187,6 +187,19 @@ fn a_change_belongs_to_the_session_whose_command_ran() {
 }
 
 #[test]
+fn what_you_typed_while_a_command_waited_is_yours_when_file_times_lag_behind() {
+    let mut g = Guarded::new(&[("A.md", "One.\n")]);
+    let real_now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    g.clock.set(real_now);
+    g.session = g.store().start_session("claude-code", Some("today")).unwrap();
+    g.store().tool_starts(&g.session, "call", ToolCall::RunsACommand).unwrap();
+    g.outside("A.md", "Typed by you.\n");
+    let end = ToolEnd { ran_since: Some(real_now + 60_000), ..ToolEnd::default() };
+    g.store().tool_ended(&claude(), &g.session, "call", &ToolCall::RunsACommand, &end);
+    assert_eq!(g.store().session_changes(&g.session)[0].by, ChangedBy::Anyone);
+}
+
+#[test]
 fn an_edit_that_was_refused_hides_no_later_change() {
     let g = Guarded::new(&[("A.md", "One.\n")]);
     g.store().tool_starts(&g.session, "refused", ToolCall::Writes("A.md".into())).unwrap();
